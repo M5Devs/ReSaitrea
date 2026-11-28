@@ -47,12 +47,27 @@ bool WebSocketSink::start(std::string* error) {
   if (impl_->started.exchange(true)) {
     return true;
   }
-  if (impl_->config.url.empty()) {
+
+  // A failed start must leave the sink startable again.
+  const auto fail = [this, error](std::string message) {
+    impl_->started.store(false);
     if (error != nullptr) {
-      *error = "websocket sink requires a url";
+      *error = std::move(message);
     }
     return false;
+  };
+
+  if (impl_->config.url.empty()) {
+    return fail("websocket sink requires a url");
   }
+#if !defined(IXWEBSOCKET_USE_TLS)
+  // The URL is otherwise accepted and only fails deep inside the handshake.
+  if (impl_->config.url.rfind("wss://", 0) == 0) {
+    return fail(
+        "wss:// requires a TLS-enabled build; this build has IXWebSocket "
+        "without OpenSSL, so use ws:// or rebuild with TLS");
+  }
+#endif
 
   impl_->socket.setUrl(with_token(impl_->config.url, impl_->config.token));
   if (impl_->config.auto_reconnect) {

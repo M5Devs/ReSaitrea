@@ -58,6 +58,7 @@ typedef enum rs_status {
   RS_ERR_PRIMARY_EXISTS = -4,
   RS_ERR_SINK_NOT_FOUND = -5,
   RS_ERR_UNSUPPORTED = -6,
+  RS_ERR_TRANSPORT = -7, /* the sink could not be created or connected */
 } rs_status;
 
 typedef enum rs_media_kind {
@@ -205,6 +206,47 @@ RS_API rs_status rs_hub_remove_sink(rs_hub* hub, rs_sink* sink);
 /* Fans a packet out to every attached sink. The hub keeps its own reference
  * only for the duration of the call; the caller still owns its handle. */
 RS_API rs_status rs_hub_publish(rs_hub* hub, const rs_packet* packet);
+
+/* Last transport error reported by this hub (empty string when there is none).
+ * Valid until the next call that touches the hub's transport state. */
+RS_API const char* rs_hub_last_error(const rs_hub* hub);
+
+/* ------------------------------------------------------------------------- */
+/* Built-in WebSocket sink (the RSWire tunnel)                                */
+/* ------------------------------------------------------------------------- */
+
+/* Lets an embedder (Android/JNI, C consumers) attach the library's own
+ * WebSocketSink without reimplementing the transport. Available when the
+ * library was built with RESAITREA_ENABLE_WEBSOCKET; returns RS_ERR_UNSUPPORTED
+ * otherwise. */
+typedef struct rs_ws_sink_config {
+  size_t struct_size;  /* set to sizeof(rs_ws_sink_config) */
+  const char* url;     /* ws://host:port/path or wss://host/path */
+  const char* token;   /* optional, appended as ?token=... */
+  size_t max_queue;    /* outgoing queue depth; 0 = library default */
+} rs_ws_sink_config;
+
+typedef struct rs_ws_stats {
+  size_t struct_size;
+  int connected;             /* 1 while the socket is open */
+  uint64_t enqueued;         /* packets accepted into the send queue */
+  uint64_t sent;             /* packets written to the socket */
+  uint64_t failed;           /* packets the transport rejected */
+  size_t queue_depth;        /* current backlog (the backpressure signal) */
+  size_t peak_queue_depth;   /* high-water mark since attach */
+} rs_ws_stats;
+
+/* Attaches and starts a WebSocket sink. `out_sink` receives a hub-owned handle
+ * usable with the rs_hub_*_sink* functions. */
+RS_API rs_status rs_hub_add_websocket_sink(rs_hub* hub,
+                                          const rs_ws_sink_config* config,
+                                          rs_sink_role role,
+                                          rs_sink** out_sink);
+
+/* Transport statistics for a sink created by rs_hub_add_websocket_sink().
+ * Returns RS_ERR_UNSUPPORTED when the sink is a plain callback sink. */
+RS_API rs_status rs_hub_get_ws_stats(const rs_hub* hub, const rs_sink* sink,
+                                     rs_ws_stats* out);
 
 #ifdef __cplusplus
 } /* extern "C" */

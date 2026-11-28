@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ReSaitrea</string>
+    <string name="app_tagline">Encode once, distribute smartly</string>
+    <string name="tile_label">ReSaitrea record</string>
+    <string name="trim_title">Trim recording</string>
+    <string name="notification_channel_recording">Recording</string>
+    <string name="notification_channel_recording_desc">Shown while a capture is running</string>
+    <string name="notification_recording_title">Recording screen</string>
+    <string name="notification_recording_paused">Paused</string>
+    <string name="notification_stop">Stop</string>
+    <string name="notification_pause">Pause</string>
+    <string name="notification_resume">Resume</string>
+    <string name="action_start">Start recording</string>
+    <string name="action_stop">Stop</string>
+    <string name="action_pause">Pause</string>
+    <string name="action_resume">Resume</string>
+    <string name="action_trim">Quick trim</string>
+    <string name="permission_mic_required">Microphone permission is needed for audio</string>
+    <string name="permission_overlay_required">Allow "display over other apps" for the floating controls</string>
+    <string name="permission_notifications_required">Notifications keep the recorder alive</string>
+    <string name="recording_failed">Recording failed to start</string>
+    <string name="live_mode">Live mode</string>
+    <string name="relay_url">Relay URL</string>
+    <string name="relay_token">Token</string>
+    <string name="countdown_label">Starting in %1$d</string>
+</resources>

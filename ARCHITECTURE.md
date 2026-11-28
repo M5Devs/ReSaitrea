@@ -138,7 +138,43 @@ handling, FFmpeg record/read-back, SRT loopback and relay config precedence.
   Tests: `resaitrea_obs_tests`, `resaitrea_obs_live`, `resaitrea_obs_module_load`
   (the live ones run under `xvfb-run` and skip without a display).
 
+#### Milestone 3A: Android app (`android/`) - DONE
+
+- Kotlin + Jetpack Compose (`Material 3`) foreground service Android app,
+  namespace `dev.resaitrea.app`, minSdk 26 / targetSdk 34.
+- Capture: `MediaProjection` → `VirtualDisplay` → H.264 surface encoder
+  (`MediaCodec`), `MediaMuxer` into `DCIM/ReSaitrea` via `MediaStore`. Audio is
+  mic + `AudioPlaybackCapture` (API 29+), mixed as PCM and encoded once to
+  AAC-LC, so the MP4 has a single audio track.
+- Pause suspends the encoders and re-bases every timestamp through
+  `PresentationClock`, so a paused take has no dead gap; resume forces an IDR.
+- Floating controls: a hand-drawn draggable pill (pause / stop / brush /
+  facecam) in a `TYPE_APPLICATION_OVERLAY` window, a full-screen brush overlay
+  and a CameraX facecam bubble. They are ordinary windows, so SurfaceFlinger
+  composites them into the `VirtualDisplay` - no EGL pass is needed.
+- Live mode: `rs_jni.cpp` publishes each encoded frame into the core's
+  `PacketHub` with `rs_packet_create_borrowed()`, i.e. zero copy from the codec
+  buffer, and releases the buffer from `rs_payload_release_fn` when the last
+  sink is done. One `WebSocketSink` (primary) tunnels to the relay; audio
+  frames are copied because the codec recycles them immediately.
+- JNI surface is ten `Java_dev_resaitrea_app_live_HubNative_*` functions over
+  `core/include/resaitrea/c_api.h` (`rs_hub_add_websocket_sink`,
+  `rs_hub_get_ws_stats`, `rs_packet_create_borrowed`, ...). No core header is
+  exposed to Kotlin.
+- Pairing: QR code (ZXing core) carrying `resaitrea://pair?url=…&token=…`, JSON
+  or a bare relay URL; `core/Pairing.kt` normalises all three.
+- Also ships: Quick Settings tile, notification actions, quick trim
+  (`MediaExtractor` + `MediaMuxer`, no re-encode), pause-aware stats and
+  drop/queue counters from the tunnel.
+- Build: `android/CMakeLists.txt` adds the repository root as a subdirectory
+  with `RESAITREA_ENABLE_FFMPEG=OFF` / `RESAITREA_ENABLE_SRT=OFF`; the core
+  cross-compiles for `arm64-v8a` and `x86_64`. `assembleDebug`,
+  `assembleRelease` (R8) and `lintDebug` are clean, and 75 JVM unit tests cover
+  the pure-Kotlin layer.
+
 #### Remaining
 
-- Android `MediaCodec` → JNI → `PacketHub`; QR-code pairing of the device with a
-  relay.
+- Optional effects baked into the encoded stream (EGL compositor for blur /
+  watermark) and a software-encoder fallback for devices without a hardware
+  H.264 encoder.
+- `wss://` needs a TLS-enabled IXWebSocket build; the app build is `ws://`.

@@ -1,6 +1,35 @@
-option(RESAITREA_WITH_WEBSOCKET "Build the WebSocket tunnel transport (IXWebSocket)" ON)
-option(RESAITREA_WITH_FFMPEG "Build the FFmpeg mux transport when FFmpeg is available" ON)
-option(RESAITREA_WITH_SRT "Build the SRT transport when libsrt is available" ON)
+#
+# libresaitrea. Builds on desktop (Linux/macOS) and on Android through the NDK
+# toolchain file; the Android app passes -DRESAITREA_ENABLE_FFMPEG=OFF
+# -DRESAITREA_ENABLE_SRT=OFF and still gets PacketHub, AdaptiveScheduler,
+# RSWire, WebSocketSink and the C ABI without any host dependency.
+#
+
+# On Android FFmpeg and SRT are opt-in: both need ABI-specific prebuilt
+# libraries and neither is used by the app (recording goes through MediaMuxer).
+if(ANDROID)
+  set(_rs_ffmpeg_default OFF)
+  set(_rs_srt_default OFF)
+else()
+  set(_rs_ffmpeg_default ON)
+  set(_rs_srt_default ON)
+endif()
+
+option(RESAITREA_ENABLE_WEBSOCKET "Build the WebSocket tunnel transport (IXWebSocket)" ON)
+option(RESAITREA_ENABLE_FFMPEG "Build the FFmpeg mux transport when FFmpeg is available" ${_rs_ffmpeg_default})
+option(RESAITREA_ENABLE_SRT "Build the SRT transport when libsrt is available" ${_rs_srt_default})
+
+# Legacy spellings, so existing build scripts keep working.
+foreach(_feature WEBSOCKET FFMPEG SRT)
+  if(DEFINED RESAITREA_WITH_${_feature})
+    message(STATUS "ReSaitrea: RESAITREA_WITH_${_feature} is deprecated, "
+                   "use RESAITREA_ENABLE_${_feature}")
+    set(RESAITREA_ENABLE_${_feature} ${RESAITREA_WITH_${_feature}} CACHE BOOL "" FORCE)
+    # Drop the migrated entry so the warning is printed once per build tree.
+    unset(RESAITREA_WITH_${_feature} CACHE)
+  endif()
+  set(RESAITREA_WITH_${_feature} ${RESAITREA_ENABLE_${_feature}})
+endforeach()
 
 set(RESAITREA_CORE_SOURCES
   src/encoded_packet.cpp
@@ -11,7 +40,7 @@ set(RESAITREA_CORE_SOURCES
   src/queued_sink.cpp
 )
 
-if(RESAITREA_WITH_WEBSOCKET)
+if(RESAITREA_ENABLE_WEBSOCKET)
   include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/IXWebSocket.cmake)
   list(APPEND RESAITREA_CORE_SOURCES
     src/transport/websocket_sink.cpp
@@ -19,7 +48,7 @@ if(RESAITREA_WITH_WEBSOCKET)
   )
 endif()
 
-if(RESAITREA_WITH_FFMPEG)
+if(RESAITREA_ENABLE_FFMPEG)
   find_package(PkgConfig QUIET)
   if(PkgConfig_FOUND)
     pkg_check_modules(FFMPEG QUIET IMPORTED_TARGET
@@ -32,7 +61,7 @@ if(RESAITREA_WITH_FFMPEG)
   endif()
 endif()
 
-if(RESAITREA_WITH_SRT)
+if(RESAITREA_ENABLE_SRT)
   find_package(PkgConfig QUIET)
   if(PkgConfig_FOUND)
     pkg_check_modules(SRT QUIET IMPORTED_TARGET srt)
@@ -62,7 +91,7 @@ target_compile_definitions(resaitrea PRIVATE RESAITREA_CORE_EXPORTS)
 find_package(Threads REQUIRED)
 target_link_libraries(resaitrea PUBLIC Threads::Threads)
 
-if(RESAITREA_WITH_WEBSOCKET)
+if(RESAITREA_ENABLE_WEBSOCKET)
   target_link_libraries(resaitrea PRIVATE ixwebsocket)
   target_compile_definitions(resaitrea PUBLIC RESAITREA_HAS_WEBSOCKET=1)
 endif()
@@ -77,7 +106,12 @@ if(SRT_FOUND)
   target_compile_definitions(resaitrea PUBLIC RESAITREA_HAS_SRT=1)
 endif()
 
-if(BUILD_TESTING)
+if(ANDROID)
+  target_compile_definitions(resaitrea PUBLIC RESAITREA_PLATFORM_ANDROID=1)
+endif()
+
+# Host-only: GoogleTest and a desktop process model.
+if(BUILD_TESTING AND NOT ANDROID)
   enable_testing()
   include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/GoogleTest.cmake)
   add_subdirectory(tests)

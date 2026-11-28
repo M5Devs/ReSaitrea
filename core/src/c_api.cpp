@@ -15,6 +15,13 @@
 #include "resaitrea/packet_hub.h"
 #include "resaitrea/packet_sink.h"
 
+#if defined(RESAITREA_HAS_WEBSOCKET)
+#include "resaitrea/websocket_transport.h"
+#define RS_HAS_WS 1
+#else
+#define RS_HAS_WS 0
+#endif
+
 using resaitrea::AdaptiveScheduler;
 using resaitrea::EncodedPacket;
 using resaitrea::MediaKind;
@@ -138,15 +145,26 @@ AdaptiveScheduler::Config to_config(const rs_hub_config* config) {
 // itself stays safe to pass around until rs_hub_destroy().
 struct rs_sink {
   std::weak_ptr<CSink> sink;
+  rs_sink_role role = RS_SINK_SECONDARY;
+#if RS_HAS_WS
+  // Set for sinks created by rs_hub_add_websocket_sink().
+  std::shared_ptr<resaitrea::WebSocketSink> websocket;
+#endif
 };
 
 struct rs_hub {
   explicit rs_hub(AdaptiveScheduler::Config config)
       : hub(std::make_unique<PacketHub>(config)) {}
 
+  void set_last_error(std::string message) {
+    std::lock_guard<std::mutex> lock(mutex);
+    last_error = std::move(message);
+  }
+
   std::unique_ptr<PacketHub> hub;
   mutable std::mutex mutex;
   std::vector<std::unique_ptr<rs_sink>> handles;
+  std::string last_error;
 };
 
 extern "C" {
@@ -169,6 +187,8 @@ const char* rs_status_string(rs_status status) {
       return "sink not found";
     case RS_ERR_UNSUPPORTED:
       return "unsupported";
+    case RS_ERR_TRANSPORT:
+      return "transport error";
   }
   return "unknown status";
 }
@@ -327,6 +347,23 @@ rs_status rs_hub_get_sink_stats(const rs_hub* hub, const rs_sink* sink,
     return RS_ERR_INVALID_ARGUMENT;
   }
   const auto adapter = sink->sink.lock();
+#if RS_HAS_WS
+  if (!adapter && sink->websocket) {
+    // Built-in transport: the hub counts the same way for any IPacketSink.
+    PacketHub::SinkStats stats;
+    if (!hub->hub->sink_stats(sink->websocket.get(), stats)) {
+      return RS_ERR_SINK_NOT_FOUND;
+    }
+    out->role = stats.role == PacketHub::SinkRole::Primary ? RS_SINK_PRIMARY
+                                                          : RS_SINK_SECONDARY;
+    out->delivered = stats.delivered;
+    out->dropped = stats.dropped;
+    out->refused = stats.refused;
+    out->queue_depth = stats.queue_depth;
+    out->congested = stats.congested ? 1 : 0;
+    return RS_OK;
+  }
+#endif
   if (!adapter) {
     return RS_ERR_SINK_NOT_FOUND;
   }
@@ -389,6 +426,7 @@ rs_status rs_hub_add_sink(rs_hub* hub, const rs_sink_callbacks* callbacks,
   std::lock_guard<std::mutex> lock(hub->mutex);
   auto handle = std::make_unique<rs_sink>();
   handle->sink = adapter;
+  handle->role = role;
   rs_sink* raw = handle.get();
   hub->handles.push_back(std::move(handle));
 
@@ -403,10 +441,22 @@ rs_status rs_hub_remove_sink(rs_hub* hub, rs_sink* sink) {
     return RS_ERR_INVALID_ARGUMENT;
   }
   const auto adapter = sink->sink.lock();
-  if (!adapter || !hub->hub->remove_sink(adapter.get())) {
+  if (adapter) {
+    if (!hub->hub->remove_sink(adapter.get())) {
+      return RS_ERR_SINK_NOT_FOUND;
+    }
+    return RS_OK;
+  }
+#if RS_HAS_WS
+  const std::shared_ptr<resaitrea::WebSocketSink> websocket = sink->websocket;
+  if (!websocket || !hub->hub->remove_sink(websocket.get())) {
     return RS_ERR_SINK_NOT_FOUND;
   }
+  websocket->stop();
   return RS_OK;
+#else
+  return RS_ERR_SINK_NOT_FOUND;
+#endif
 }
 
 rs_status rs_hub_publish(rs_hub* hub, const rs_packet* packet) {
@@ -420,6 +470,95 @@ rs_status rs_hub_publish(rs_hub* hub, const rs_packet* packet) {
   hub->hub->publish(packet->ptr);
   t_publishing = previous;
   return RS_OK;
+}
+
+const char* rs_hub_last_error(const rs_hub* hub) {
+  if (hub == nullptr) {
+    return "";
+  }
+  std::lock_guard<std::mutex> lock(hub->mutex);
+  return hub->last_error.c_str();
+}
+
+/* --------------------------- websocket sink ------------------------- */
+
+rs_status rs_hub_add_websocket_sink(rs_hub* hub, const rs_ws_sink_config* config,
+                                    rs_sink_role role, rs_sink** out_sink) {
+  if (hub == nullptr || config == nullptr ||
+      config->struct_size != sizeof(rs_ws_sink_config) || config->url == nullptr ||
+      config->url[0] == '\0') {
+    return RS_ERR_INVALID_ARGUMENT;
+  }
+#if !RS_HAS_WS
+  hub->set_last_error("library built without the WebSocket transport");
+  return RS_ERR_UNSUPPORTED;
+#else
+  resaitrea::WebSocketSinkConfig sink_config;
+  sink_config.url = config->url;
+  if (config->token != nullptr) {
+    sink_config.token = config->token;
+  }
+  if (config->max_queue > 0) {
+    sink_config.max_queue = config->max_queue;
+  }
+
+  auto websocket = std::make_shared<resaitrea::WebSocketSink>(sink_config);
+  std::string error;
+  if (!websocket->start(&error)) {
+    hub->set_last_error(error.empty() ? "cannot start the WebSocket sink" : error);
+    return RS_ERR_TRANSPORT;
+  }
+
+  const PacketHub::SinkRole cpp_role =
+      role == RS_SINK_PRIMARY ? PacketHub::SinkRole::Primary
+                              : PacketHub::SinkRole::Secondary;
+  if (!hub->hub->add_sink(websocket, cpp_role)) {
+    websocket->stop();
+    const bool primary_taken =
+        cpp_role == PacketHub::SinkRole::Primary && hub->hub->has_primary();
+    hub->set_last_error(primary_taken ? "a primary sink is already attached"
+                                      : "the sink is already attached");
+    return primary_taken ? RS_ERR_PRIMARY_EXISTS : RS_ERR_SINK_EXISTS;
+  }
+
+  hub->set_last_error({});
+
+  std::lock_guard<std::mutex> lock(hub->mutex);
+  auto handle = std::make_unique<rs_sink>();
+  handle->sink = std::weak_ptr<CSink>();
+  handle->role = role;
+  handle->websocket = std::move(websocket);
+  rs_sink* raw = handle.get();
+  hub->handles.push_back(std::move(handle));
+  if (out_sink != nullptr) {
+    *out_sink = raw;
+  }
+  return RS_OK;
+#endif
+}
+
+rs_status rs_hub_get_ws_stats(const rs_hub* hub, const rs_sink* sink,
+                              rs_ws_stats* out) {
+  if (hub == nullptr || sink == nullptr || out == nullptr ||
+      out->struct_size != sizeof(rs_ws_stats)) {
+    return RS_ERR_INVALID_ARGUMENT;
+  }
+#if !RS_HAS_WS
+  return RS_ERR_UNSUPPORTED;
+#else
+  const std::shared_ptr<resaitrea::WebSocketSink> websocket = sink->websocket;
+  if (!websocket) {
+    return RS_ERR_UNSUPPORTED;
+  }
+  const auto stats = websocket->stats();
+  out->connected = websocket->is_connected() ? 1 : 0;
+  out->enqueued = stats.enqueued;
+  out->sent = stats.sent;
+  out->failed = stats.failed;
+  out->queue_depth = stats.queue_depth;
+  out->peak_queue_depth = stats.peak_queue_depth;
+  return RS_OK;
+#endif
 }
 
 }  // extern "C"

@@ -1,0 +1,66 @@
+ReSaitrea
+Copyright (C) 2026 ReSaitrea contributors
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version. The full text is in LICENSE.
+
+This product includes software developed by third parties. Each component is
+used under the license named below; the license texts live in the packages
+themselves and in the source trees FetchContent checks out under
+`build/_deps/` (desktop) and `android/app/.cxx/**/_deps/` (Android).
+
+## Android app (`android/`)
+
+- AndroidX Core, Lifecycle, Activity, Jetpack Compose, Material 3
+  Apache License 2.0 - Copyright Google LLC
+- AndroidX CameraX (camera-core, camera-camera2, camera-lifecycle, camera-view)
+  Apache License 2.0 - Copyright Google LLC
+- Kotlin standard library, kotlinx-coroutines
+  Apache License 2.0 - Copyright JetBrains s.r.o. and Kotlin contributors
+- ZXing core (QR decoding for relay pairing)
+  Apache License 2.0 - Copyright ZXing authors
+
+## Core library (`core/`)
+
+- IXWebSocket v13.0.0 (WebSocket transport, fetched by
+  `core/cmake/IXWebSocket.cmake`)
+  BSD 3-Clause - Copyright (c) 2018 Machine Zone, Inc.
+- GoogleTest / GoogleMock (unit tests only, fetched by
+  `core/cmake/GoogleTest.cmake`)
+  BSD 3-Clause - Copyright Google LLC
+- nlohmann/json (relay configuration, fetched by `core/cmake/JSON.cmake`)
+  MIT License - Copyright Niels Lohmann
+- FFmpeg (optional desktop muxing, `RESAITREA_ENABLE_FFMPEG`)
+  LGPL-2.1-or-later, or GPL-2.0-or-later depending on the build options
+  Copyright the FFmpeg developers
+- SRT (optional desktop transport, `RESAITREA_ENABLE_SRT`)
+  MPL-2.0 - Copyright SRT Alliance / Haivision
+
+The Android build compiles the core with `RESAITREA_ENABLE_FFMPEG=OFF` and
+`RESAITREA_ENABLE_SRT=OFF`, so neither library ships in the APK.
+
+## OBS plugin (`obs-plugin/`)
+
+- OBS Studio (libobs, obs-frontend-api)
+  GPL-2.0-or-later - Copyright the OBS contributors
+- Qt 6 (dock UI)
+  LGPL-3.0 - Copyright The Qt Company
+
+## Prior art and platform APIs
+
+The Android capture path uses the platform APIs directly: `MediaProjection`,
+`VirtualDisplay`, `MediaCodec`, `MediaMuxer`, `AudioRecord`,
+`AudioPlaybackCaptureConfiguration` and `AudioMixer` from the Android SDK
+(Apache License 2.0 / Android SDK license). The layer split (encoder -> packet
+-> sink) and the zero-copy borrowed-buffer design come from this repository's
+own core, not from an outside project.
+
+Public references consulted for API behaviour and UX patterns - no source code
+was copied from them, and no notice is legally required:
+
+- pedroSG94/RootEncoder (Apache-2.0) - MediaProjection + MediaCodec reference
+  named in ARCHITECTURE.md.
+- OBS plugintemplate (GPL-2.0) and sorayuki/obs-multi-rtmp (GPL-2.0) - plugin
+  structure and multi-output ideas used by the already-merged Milestone 3B.

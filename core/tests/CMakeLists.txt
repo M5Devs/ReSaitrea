@@ -7,8 +7,11 @@ add_executable(resaitrea_tests
   test_wire.cpp
 )
 
-if(RESAITREA_WITH_WEBSOCKET)
-  list(APPEND RESAITREA_TESTS_EXTRA test_websocket_loopback.cpp)
+if(RESAITREA_ENABLE_WEBSOCKET)
+  list(APPEND RESAITREA_TESTS_EXTRA
+    test_websocket_loopback.cpp
+    test_c_api_tunnel.cpp
+  )
 endif()
 if(FFMPEG_FOUND)
   list(APPEND RESAITREA_TESTS_EXTRA test_ffmpeg_mux.cpp)

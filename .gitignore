@@ -27,5 +27,18 @@ Testing/
 compile_commands.json
 .DS_Store
 
+# Android / Gradle
+android/.gradle/
+android/build/
+android/app/build/
+android/app/.cxx/
+android/local.properties
+android/.kotlin/
+*.apk
+*.aab
+*.iml
+captures/
+.externalNativeBuild/
+
 # Agent state
 .openhands/

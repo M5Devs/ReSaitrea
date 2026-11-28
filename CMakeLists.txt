@@ -20,7 +20,13 @@ option(RESAITREA_BUILD_OBS_PLUGIN "Build the OBS Studio plugin when libobs and Q
 
 add_subdirectory(core)
 
-if(RESAITREA_BUILD_RELAY AND RESAITREA_WITH_WEBSOCKET)
+# Android builds only the core: the app supplies its own JNI layer and the
+# relay daemon / OBS plugin are desktop targets.
+if(ANDROID)
+  return()
+endif()
+
+if(RESAITREA_BUILD_RELAY AND RESAITREA_ENABLE_WEBSOCKET)
   add_subdirectory(relay)
 elseif(RESAITREA_BUILD_RELAY)
   message(STATUS "ReSaitrea: relay needs the WebSocket transport, skipping")
