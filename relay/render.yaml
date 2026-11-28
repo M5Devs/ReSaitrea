@@ -1,0 +1,33 @@
+# One-click deploy of the ReSaitrea relay on Render's free tier.
+#
+# The relay accepts the WebSocket tunnel on $PORT (Render terminates TLS, so
+# publishers use wss://<service>.onrender.com/stream) and fans the stream out to
+# the RTMP/SRT targets listed in RELAY_OUTPUTS.
+services:
+  - type: web
+    name: resaitrea-relay
+    runtime: docker
+    plan: free
+    region: frankfurt
+    dockerfilePath: ./relay/Dockerfile
+    dockerContext: .
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: PORT
+        value: 8080
+      - key: RELAY_WS_PATH
+        value: /stream
+      - key: RELAY_HIGH_WATERMARK
+        value: "16"
+      - key: RELAY_CRITICAL_WATERMARK
+        value: "64"
+      - key: RELAY_LOW_WATERMARK
+        value: "4"
+      # Shared secret publishers must send as ?token=...
+      - key: RELAY_TOKEN
+        generateValue: true
+      # Comma separated fan-out targets, e.g.
+      #   rtmp://a.rtmp.youtube.com/live2/KEY,rtmp://live.twitch.tv/app/KEY
+      - key: RELAY_OUTPUTS
+        sync: false

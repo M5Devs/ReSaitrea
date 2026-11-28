@@ -5,7 +5,7 @@ ReSaitrea is an open-source, cross-platform multi-streaming & screen-recording e
 Core philosophy: **Encode Once, Distribute Smartly** without killing user bandwidth.
 
 ## Tech Stack
-- **Core (`core/`)**: C++20, CMake, FFmpeg (`libavformat`, `libavcodec`, `libavutil`), `libsrt`, WebSocket client/server (e.g., Boost.Beast or libwebsockets or IXWebSocket). Exposed via clean C-ABI headers for JNI & plugins.
+- **Core (`core/`)**: C++20, CMake, FFmpeg (`libavformat`, `libavcodec`, `libavutil`), `libsrt`, IXWebSocket (pinned `v13.0.0` via FetchContent, TLS + zlib on). Exposed via clean C-ABI headers for JNI & plugins.
 - **Relay (`relay/`)**: Headless C++20 daemon + `Dockerfile` (deployable on Render Free Tier via WSS, Oracle Free Tier via SRT, or Google Colab/Cloud via `rclone`).
 - **Desktop (`obs-plugin/`)**: OBS Studio Output Plugin (C++20 / Qt).
 - **Mobile (`android/`)**: Kotlin, Jetpack Compose, Foreground Service (`MediaProjection` + `MediaCodec`), OpenGL ES overlays, connected to `core/` via JNI.
@@ -25,8 +25,96 @@ Core philosophy: **Encode Once, Distribute Smartly** without killing user bandwi
    - **Rclone Cloud Bridge**: Spawns/controls `rclone` (`serve http` / `rc` API) to either stream pre-recorded cloud media or upload/pull live HLS/TS chunks.
 
 ## Milestones (Execute One at a Time)
-### Milestone 1: `core/` Foundation & Unit Tests (CURRENT TASK)
-- Initialize `core/` with CMake (C++20) and FetchContent/vcpkg for tests (Catch2 or GoogleTest).
-- Implement `EncodedPacket`, `PacketHub` (fan-out to multiple mock sinks), and `AdaptiveScheduler` (priority + B-frame drop logic under simulated backpressure).
-- Implement a clean C-API header (`include/resaitrea/c_api.h`) so Kotlin JNI and OBS can interact with `PacketHub`.
-- Write thorough unit tests proving zero-copy packet sharing and backpressure frame-dropping, and ensure `cmake --build` + `ctest` pass 100%.
+
+### Milestone 1: `core/` Foundation & Unit Tests - DONE
+- CMake C++20 project `libresaitrea`, GoogleTest `v1.17.0` via FetchContent.
+- `EncodedPacket` (PTS/DTS, stream index, keyframe/B-frame flags, refcounted
+  payload), `PacketHub` (zero-copy fan-out to `IPacketSink`), `AdaptiveScheduler`
+  (primary priority + B-frame shedding under backpressure), C ABI in
+  `core/include/resaitrea/c_api.h`.
+- 48 tests covering zero-copy pointer identity and backpressure shedding.
+
+### Milestone 2: Transports & Headless Relay (`relay/`) - DONE
+
+#### RSWire, the tunnel wire protocol (`core/include/resaitrea/wire.h`)
+
+One fixed 36-byte little-endian header per message, then `payload_size` bytes:
+
+| offset | size | field | notes |
+|-------:|-----:|-------|-------|
+| 0 | 4 | magic | `'RSW1'` (`0x31575352`) |
+| 4 | 1 | version | `1` |
+| 5 | 1 | type | `1` packet, `2` stream start, `3` stream end, `4` keep-alive |
+| 6 | 1 | media kind | `0` video, `1` audio, `2` data |
+| 7 | 1 | reserved | must be `0` |
+| 8 | 2 | flags | bit0 keyframe, bit1 B-frame |
+| 10 | 2 | reserved | must be `0` |
+| 12 | 4 | stream index | int32 |
+| 16 | 8 | pts | int64, in the sender's time base |
+| 24 | 8 | dts | int64 |
+| 32 | 4 | payload size | uint32, `<= Limits::max_payload` (8 MiB default) |
+
+Control messages are header-only. `FrameReader` decodes incrementally from any
+chunking (half a header, several frames per message) and latches into a failed
+state on corruption so a transport can drop the peer instead of desynchronising.
+The same framing is used over WebSocket and SRT, so one decoder serves every
+transport.
+
+#### Transport classes (`core/include/resaitrea/`)
+
+| type | direction | notes |
+|------|-----------|-------|
+| `QueuedSink` | - | bounded queue + worker thread; `on_packet` never blocks, `queue_depth()` is the backpressure signal |
+| `WebSocketSink` | client | `ws://` / `wss://`, optional `?token=`, auto-reconnect, one RSWire frame per binary message |
+| `WebSocketSource` | server | accepts the tunnel on `path`, verifies the token, answers plain HTTP (`/healthz`) on the same port |
+| `FFmpegMuxSink` | output | any libavformat target: RTMP/RTMPS, MP4/MKV/TS files, option passthrough |
+| `SrtSink` / `SrtSource` | both | SRT caller / listener carrying the same RSWire frames |
+
+Sinks never see a copy of the payload: `PacketHub` hands the same
+`shared_ptr<const EncodedPacket>` to every sink, and each transport serialises it
+on its own worker thread.
+
+#### Relay daemon (`relay/`)
+
+```
+resaitrea-relay --listen-ws 0.0.0.0:8080 --token <secret> \
+                --out rtmp://primary/KEY --out srt://backup:9000 --out /rec/session.ts
+```
+
+* Ingest: WebSocket tunnel (always) and optional SRT listener (`--listen-srt`).
+* Fan-out: repeatable `--out`; the first (or `--primary N`) output is the
+  primary that never sheds frames, the rest are secondary and drop B-frames when
+  their queue crosses `--high-watermark`, escalating to all non-key frames at
+  `--critical-watermark`.
+* Configuration precedence: defaults < `--config file.json` < environment < flags.
+  Environment: `PORT`, `RELAY_TOKEN`, `RELAY_WS_PATH`, `RELAY_SRT_LISTEN`,
+  `RELAY_OUTPUTS`, `RELAY_PRIMARY`, `RELAY_HIGH_WATERMARK`,
+  `RELAY_CRITICAL_WATERMARK`, `RELAY_LOW_WATERMARK`, `RELAY_STATS_INTERVAL`.
+* `GET /healthz` on the ingest port returns JSON (uptime, published/forwarded/
+  dropped counts, per-output queue depth) so PaaS health checks and dashboards
+  work without a second port.
+* Deployment: `relay/Dockerfile` (multi-stage, non-root) and `relay/render.yaml`
+  (Render free tier, `healthCheckPath: /healthz`). Render terminates TLS, so
+  publishers connect to `wss://<service>.onrender.com/stream?token=...`.
+
+#### Build & test
+
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+Options: `RESAITREA_WITH_WEBSOCKET`, `RESAITREA_WITH_FFMPEG`, `RESAITREA_WITH_SRT`
+(auto-detected via pkg-config, each degrades to a warning), `RESAITREA_BUILD_RELAY`.
+Tests cover RSWire chunking/corruption, the WebSocket loopback (sink → hub →
+source → hub → sink), the health endpoint, token rejection, malformed-frame
+handling, FFmpeg record/read-back, SRT loopback and relay config precedence.
+
+> **Debian/Ubuntu note:** FFmpeg links `libsrt-gnutls`, so the project must use
+> `libsrt-gnutls-dev` too. Mixing the OpenSSL and GnuTLS SRT flavours loads two
+> copies of libsrt and crashes in its static destructors at exit.
+
+### Milestone 3: Desktop & Mobile (NEXT)
+- OBS output plugin over the C ABI; Android `MediaCodec` → JNI → `PacketHub`;
+  QR-code pairing of the device with a relay.

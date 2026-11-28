@@ -15,4 +15,12 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
+option(RESAITREA_BUILD_RELAY "Build the headless relay daemon" ON)
+
 add_subdirectory(core)
+
+if(RESAITREA_BUILD_RELAY AND RESAITREA_WITH_WEBSOCKET)
+  add_subdirectory(relay)
+elseif(RESAITREA_BUILD_RELAY)
+  message(STATUS "ReSaitrea: relay needs the WebSocket transport, skipping")
+endif()

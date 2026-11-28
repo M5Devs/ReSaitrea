@@ -4,9 +4,35 @@ add_executable(resaitrea_tests
   test_packet_hub.cpp
   test_thread_safety.cpp
   test_c_api.cpp
+  test_wire.cpp
 )
 
+if(RESAITREA_WITH_WEBSOCKET)
+  list(APPEND RESAITREA_TESTS_EXTRA test_websocket_loopback.cpp)
+endif()
+if(FFMPEG_FOUND)
+  list(APPEND RESAITREA_TESTS_EXTRA test_ffmpeg_mux.cpp)
+endif()
+if(SRT_FOUND)
+  list(APPEND RESAITREA_TESTS_EXTRA test_srt_loopback.cpp)
+endif()
+
+if(RESAITREA_TESTS_EXTRA)
+  target_sources(resaitrea_tests PRIVATE ${RESAITREA_TESTS_EXTRA})
+endif()
+
 target_link_libraries(resaitrea_tests PRIVATE resaitrea::core GTest::gtest_main)
+
+if(RESAITREA_WITH_WEBSOCKET)
+  # The loopback tests drive a raw IXWebSocket client and the HTTP health probe.
+  target_link_libraries(resaitrea_tests PRIVATE ixwebsocket)
+endif()
+if(FFMPEG_FOUND)
+  target_link_libraries(resaitrea_tests PRIVATE PkgConfig::FFMPEG)
+endif()
+if(SRT_FOUND)
+  target_link_libraries(resaitrea_tests PRIVATE PkgConfig::SRT)
+endif()
 
 if(MSVC)
   target_compile_options(resaitrea_tests PRIVATE /W4)

@@ -1,0 +1,33 @@
+{
+  "listen": {
+    "host": "0.0.0.0",
+    "port": 8080,
+    "path": "/stream",
+    "token": "change-me",
+    "health_path": "/healthz",
+    "srt": "srt://0.0.0.0:9000?mode=listener&latency=120"
+  },
+  "scheduler": {
+    "high_watermark": 16,
+    "critical_watermark": 64,
+    "low_watermark": 4
+  },
+  "primary_output": 0,
+  "stats_interval_seconds": 10,
+  "outputs": [
+    {
+      "url": "rtmp://a.rtmp.youtube.com/live2/STREAM-KEY",
+      "format": "flv",
+      "video_codec": "h264",
+      "options": { "rw_timeout": "5000000" }
+    },
+    {
+      "url": "srt://relay.example.net:9000?latency=200",
+      "max_queue": 256
+    },
+    {
+      "url": "/recordings/session.ts",
+      "format": "mpegts"
+    }
+  ]
+}

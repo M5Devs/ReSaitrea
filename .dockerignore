@@ -1,0 +1,10 @@
+# Build trees and local state must never enter the Docker context.
+build/
+build-*/
+cmake-build-*/
+.git/
+.github/
+.openhands/
+*.o
+*.a
+*.so
