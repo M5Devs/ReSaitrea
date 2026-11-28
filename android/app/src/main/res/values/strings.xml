@@ -8,6 +8,7 @@
     <string name="notification_channel_recording_desc">Shown while a capture is running</string>
     <string name="notification_recording_title">Recording screen</string>
     <string name="notification_recording_paused">Paused</string>
+    <string name="notification_countdown">Starting in %1$d</string>
     <string name="notification_stop">Stop</string>
     <string name="notification_pause">Pause</string>
     <string name="notification_resume">Resume</string>
@@ -16,12 +17,44 @@
     <string name="action_pause">Pause</string>
     <string name="action_resume">Resume</string>
     <string name="action_trim">Quick trim</string>
+    <string name="action_repair">Repair video</string>
     <string name="permission_mic_required">Microphone permission is needed for audio</string>
     <string name="permission_overlay_required">Allow "display over other apps" for the floating controls</string>
-    <string name="permission_notifications_required">Notifications keep the recorder alive</string>
+    <string name="permission_notifications_required">Notifications keep the recorder alive; allow them so you can stop it</string>
+    <string name="permission_camera_required">Camera permission is needed for the facecam overlay</string>
+    <string name="pill_failed">Floating controls unavailable: %1$s</string>
     <string name="recording_failed">Recording failed to start</string>
     <string name="live_mode">Live mode</string>
     <string name="relay_url">Relay URL</string>
     <string name="relay_token">Token</string>
     <string name="countdown_label">Starting in %1$d</string>
+    <string name="capture_denied">Screen capture permission denied</string>
+
+    <string name="setup_title">Get the recorder ready</string>
+    <string name="setup_body">Android needs a few permissions before a take can record audio and keep running in the background.</string>
+    <string name="setup_grant">Allow</string>
+    <string name="setup_open_settings">Open settings</string>
+    <string name="setup_skip">Record without this</string>
+    <string name="setup_record_anyway">Record anyway</string>
+    <string name="setup_close">Close</string>
+    <string name="setup_mic_title">Microphone</string>
+    <string name="setup_mic_body">Records your voice into the take. Without it the video is silent.</string>
+    <string name="setup_notifications_title">Notifications (Android 13+)</string>
+    <string name="setup_notifications_body">The recorder posts a notification with Pause and Stop. Android hides it unless you allow notifications.</string>
+    <string name="setup_overlay_title">Display over other apps</string>
+    <string name="setup_overlay_body">Needed for the floating controls, the 3-2-1 countdown and the screen brush.</string>
+    <string name="setup_camera_title">Camera</string>
+    <string name="setup_camera_body">Needed for the facecam bubble.</string>
+    <string name="setup_optional">optional</string>
+    <string name="setup_required">required</string>
+
+    <string name="repair_title">Repair video</string>
+    <string name="repair_body">Scans recordings that were interrupted before the file could be finished and rebuilds a playable MP4 from the video data. A repaired take has assumed timing and no audio.</string>
+    <string name="repair_scan">Scan recordings</string>
+    <string name="repair_none">Nothing to repair: every recording is complete.</string>
+    <string name="repair_running">Rebuilding…</string>
+    <string name="repair_done">Repaired %1$s (%2$d frames)</string>
+    <string name="repair_failed">Could not repair %1$s: %2$s</string>
+    <string name="repair_recovered">Recovered %1$d recording(s)</string>
+    <string name="repair_warning">Timing is assumed at %1$d fps and audio is not recovered.</string>
 </resources>

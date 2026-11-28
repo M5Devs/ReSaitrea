@@ -74,6 +74,8 @@ fun HomeScreen(
     viewModel: RecorderViewModel,
     onStart: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenSetup: () -> Unit,
+    onRepair: () -> Unit,
     onPlay: (RecordingItem) -> Unit,
     onTrim: (RecordingItem) -> Unit,
     snackbarHostState: SnackbarHostState,
@@ -82,6 +84,7 @@ fun HomeScreen(
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val recordings by viewModel.recordings.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
+    val missingPermissions by viewModel.missingPermissions.collectAsStateWithLifecycle()
 
     androidx.compose.runtime.LaunchedEffect(message) {
         if (message != null) {
@@ -127,6 +130,18 @@ fun HomeScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            if (status.warning != null) {
+                item { WarningCard(warning = status.warning!!) }
+            }
+            if (missingPermissions.isNotEmpty()) {
+                item {
+                    SetupCard(
+                        missing = missingPermissions.size,
+                        blocking = missingPermissions.any { it.blocking },
+                        onOpenSetup = onOpenSetup,
+                    )
+                }
+            }
             item {
                 RecordCard(
                     status = status,
@@ -150,7 +165,11 @@ fun HomeScreen(
                 )
             }
             item {
-                RecordingsHeader(count = recordings.size, onRefresh = viewModel::refreshRecordings)
+                RecordingsHeader(
+                    count = recordings.size,
+                    onRefresh = viewModel::refreshRecordings,
+                    onRepair = onRepair,
+                )
             }
             if (recordings.isEmpty()) {
                 item {
@@ -211,6 +230,7 @@ private fun RecordCard(
                     text = when (phase) {
                         RecorderPhase.RECORDING -> "Recording"
                         RecorderPhase.PAUSED -> "Paused"
+                        RecorderPhase.COUNTDOWN -> "Starting"
                         RecorderPhase.FINISHED -> "Saved"
                         RecorderPhase.ERROR -> "Error"
                         RecorderPhase.IDLE -> "Ready"
@@ -382,7 +402,7 @@ private fun LiveBar(
 }
 
 @Composable
-private fun RecordingsHeader(count: Int, onRefresh: () -> Unit) {
+private fun RecordingsHeader(count: Int, onRefresh: () -> Unit, onRepair: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -394,11 +414,18 @@ private fun RecordingsHeader(count: Int, onRefresh: () -> Unit) {
             text = if (count == 0) "Recordings" else "Recordings · $count",
             style = MaterialTheme.typography.titleMedium,
         )
-        FilterChip(
-            selected = false,
-            onClick = onRefresh,
-            label = { Text("Refresh") },
-        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = false,
+                onClick = onRepair,
+                label = { Text("Repair") },
+            )
+            FilterChip(
+                selected = false,
+                onClick = onRefresh,
+                label = { Text("Refresh") },
+            )
+        }
     }
 }
 
@@ -463,6 +490,74 @@ private fun RecordingRow(
             IconButton(onClick = onDelete) {
                 Icon(Icons.Filled.Delete, contentDescription = "Delete")
             }
+        }
+    }
+}
+
+/** A problem the service reported (missing overlay access, hidden notification…). */
+@Composable
+private fun WarningCard(warning: String) {
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(14.dp)) {
+            Text(
+                text = "Setup needed",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = warning,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+            )
+        }
+    }
+}
+
+/** Entry point for the permission walkthrough, shown while something is missing. */
+@Composable
+private fun SetupCard(missing: Int, blocking: Boolean, onOpenSetup: () -> Unit) {
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpenSetup),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = if (blocking) "Finish setup to record" else "Optional setup",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    text = if (missing == 1) {
+                        "1 permission still needed"
+                    } else {
+                        "$missing permissions still needed"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            AssistChip(
+                onClick = onOpenSetup,
+                label = { Text("Review") },
+            )
         }
     }
 }

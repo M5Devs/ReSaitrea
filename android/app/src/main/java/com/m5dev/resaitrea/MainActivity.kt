@@ -5,7 +5,6 @@ package com.m5dev.resaitrea
 
 import android.Manifest
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
@@ -17,32 +16,36 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.material3.SnackbarHostState
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.m5dev.resaitrea.core.RecorderPermission
 import com.m5dev.resaitrea.crash.CrashHandler
 import com.m5dev.resaitrea.core.CrashReport
 import com.m5dev.resaitrea.trim.TrimActivity
-import com.m5dev.resaitrea.ui.CrashReportSheet
 import com.m5dev.resaitrea.ui.CountdownOverlay
+import com.m5dev.resaitrea.ui.CrashReportSheet
 import com.m5dev.resaitrea.ui.HomeScreen
 import com.m5dev.resaitrea.ui.PairingSheet
+import com.m5dev.resaitrea.ui.PermissionSheet
 import com.m5dev.resaitrea.ui.RecorderViewModel
+import com.m5dev.resaitrea.ui.RepairSheet
 import com.m5dev.resaitrea.ui.SettingsSheet
 import com.m5dev.resaitrea.ui.theme.ReSaitreaTheme
 
 /**
- * Hosts the Compose UI, asks for the screen-capture consent and forwards the
- * result to [com.m5dev.resaitrea.service.RecordingService].
+ * Hosts the Compose UI, walks the user through the permissions a take needs and
+ * asks for screen-capture consent.
  *
  * Everything a recording needs lives in the service, so leaving this activity
- * (or rotating it) never interrupts a take.
+ * (or rotating it) never interrupts a take. The 3-2-1 countdown also runs in the
+ * service: it must finish before capture starts, and it has to be visible on
+ * whatever screen the user switched to.
  */
 class MainActivity : ComponentActivity() {
 
@@ -53,15 +56,9 @@ class MainActivity : ComponentActivity() {
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
-    ) { grants ->
-        val micDenied = grants[Manifest.permission.RECORD_AUDIO] == false
-        if (micDenied) {
-            toast(getString(R.string.permission_mic_required))
-        }
-        if (pendingStart) {
-            pendingStart = false
-            requestProjection()
-        }
+    ) {
+        viewModel.refreshPermissions()
+        continueStartIfReady()
     }
 
     private val projectionLauncher = registerForActivityResult(
@@ -69,7 +66,7 @@ class MainActivity : ComponentActivity() {
     ) { result ->
         val data = result.data
         if (result.resultCode != RESULT_OK || data == null) {
-            toast("Screen capture permission denied")
+            toast(getString(R.string.capture_denied))
             return@registerForActivityResult
         }
         viewModel.startRecording(result.resultCode, data)
@@ -91,6 +88,7 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         viewModel.bind()
         viewModel.refreshRecordings()
+        viewModel.refreshPermissions()
     }
 
     override fun onStop() {
@@ -101,46 +99,71 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.refreshRecordings()
+        // Coming back from the overlay settings page changes the answer.
+        viewModel.refreshPermissions()
         if (intent?.action == ACTION_REQUEST_RECORD) {
             intent.action = null
+            pendingStart = true
             requestStart()
         }
+        continueStartIfReady()
     }
 
-    /** Validates permissions, runs the countdown, then shows the consent dialog. */
+    /**
+     * Checks every requirement the configured features need, shows the
+     * onboarding sheet for what is missing, and only then asks Android for
+     * screen capture.
+     */
     private fun requestStart() {
         val relayProblem = viewModel.validateRelay()
         if (relayProblem != null) {
             toast(relayProblem)
             return
         }
-        val missing = requiredPermissions().filter {
-            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
-        }
-        if (missing.isNotEmpty()) {
-            pendingStart = true
-            permissionLauncher.launch(missing.toTypedArray())
-            return
-        }
-        val settings = viewModel.settings.value
-        if (settings.floatingPill && !Settings.canDrawOverlays(this)) {
-            toast(getString(R.string.permission_overlay_required))
-        }
-        viewModel.startCountdown(settings.countdownSeconds) { requestProjection() }
+        pendingStart = true
+        viewModel.refreshPermissions()
+        // Optional requirements (overlay access) do not block a take.
+        if (viewModel.hasBlockingPermissionProblem) return
+        requestProjection()
+    }
+
+    /** Proceeds once nothing blocking is missing and a start is pending. */
+    private fun continueStartIfReady() {
+        if (!pendingStart) return
+        if (viewModel.hasBlockingPermissionProblem) return
+        pendingStart = false
+        requestProjection()
     }
 
     private fun requestProjection() {
-        val intent = projectionManager.createScreenCaptureIntent()
-        projectionLauncher.launch(intent)
+        projectionLauncher.launch(projectionManager.createScreenCaptureIntent())
     }
 
-    private fun requiredPermissions(): List<String> = buildList {
-        add(Manifest.permission.RECORD_AUDIO)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            add(Manifest.permission.POST_NOTIFICATIONS)
+    /**
+     * Runs the platform request that matches the requirement: runtime
+     * permissions ask the system, overlay access opens its settings page (there
+     * is no dialog for it).
+     */
+    internal fun grant(requirement: RecorderPermission) {
+        when (requirement) {
+            RecorderPermission.MIC -> permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+            RecorderPermission.NOTIFICATIONS -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    permissionLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+                }
+            }
+            RecorderPermission.CAMERA -> permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA))
+            RecorderPermission.OVERLAY -> openOverlaySettings()
         }
-        if (viewModel.settings.value.facecam) {
-            add(Manifest.permission.CAMERA)
+    }
+
+    private fun openOverlaySettings() {
+        val intent = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:$packageName"),
+        )
+        runCatching { startActivity(intent) }.onFailure {
+            toast(getString(R.string.permission_overlay_required))
         }
     }
 
@@ -157,17 +180,30 @@ class MainActivity : ComponentActivity() {
 private fun ReSaitreaApp(viewModel: RecorderViewModel, onRequestStart: () -> Unit) {
     var showSettings by remember { mutableStateOf(false) }
     var showPairing by remember { mutableStateOf(false) }
-    val countdown by viewModel.countdown.collectAsStateWithLifecycle()
+    var showRepair by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     val context = androidx.compose.ui.platform.LocalContext.current
     // Offered once per launch: the previous run's report, if it crashed.
     var pendingCrash by remember { mutableStateOf(CrashHandler.pending(context)) }
+
+    val status by viewModel.status.collectAsStateWithLifecycle()
+    val missing by viewModel.missingPermissions.collectAsStateWithLifecycle()
+    val repair by viewModel.repair.collectAsStateWithLifecycle()
+    var dismissedSetup by remember { mutableStateOf(false) }
 
     androidx.compose.foundation.layout.Box {
         HomeScreen(
             viewModel = viewModel,
             onStart = onRequestStart,
             onOpenSettings = { showSettings = true },
+            onOpenSetup = {
+                dismissedSetup = false
+                viewModel.refreshPermissions()
+            },
+            onRepair = {
+                showRepair = true
+                viewModel.scanForRepair()
+            },
             onPlay = { item -> playRecording(context, item.uri) },
             onTrim = { item ->
                 context.startActivity(
@@ -178,7 +214,38 @@ private fun ReSaitreaApp(viewModel: RecorderViewModel, onRequestStart: () -> Uni
             },
             snackbarHostState = snackbar,
         )
-        CountdownOverlay(value = countdown, onCancel = viewModel::cancelCountdown)
+        // The service owns the countdown; this mirrors its numbers in-app so the
+        // user sees them even without overlay permission.
+        CountdownOverlay(value = status.countdown, onCancel = viewModel::cancelCountdown)
+    }
+
+    if (missing.isNotEmpty() && !dismissedSetup) {
+        PermissionSheet(
+            missing = missing,
+            onGrant = { requirement -> grantFrom(context, requirement) },
+            onContinue = {
+                dismissedSetup = true
+                onRequestStart()
+            },
+            onDismiss = { dismissedSetup = true },
+        )
+    }
+
+    LaunchedEffect(repair.lastMessage) {
+        repair.lastMessage?.let { message ->
+            snackbar.showSnackbar(message)
+            viewModel.consumeRepairMessage()
+        }
+    }
+
+    if (showRepair) {
+        RepairSheet(
+            state = repair,
+            onScan = viewModel::scanForRepair,
+            onRepairOne = viewModel::repair,
+            onRepairAll = viewModel::repairAll,
+            onDismiss = { showRepair = false },
+        )
     }
 
     if (showSettings) {
@@ -207,10 +274,19 @@ private fun ReSaitreaApp(viewModel: RecorderViewModel, onRequestStart: () -> Uni
         )
     }
 
-    val status by viewModel.status.collectAsStateWithLifecycle()
     LaunchedEffect(status.lastResult) {
         status.lastResult?.let { viewModel.onRecordingFinished(it) }
     }
+}
+
+/**
+ * Starts the platform request for one requirement from a composable.
+ *
+ * The activity owns the launchers, so this goes through the context cast - the
+ * sheet is only ever hosted by [MainActivity].
+ */
+private fun grantFrom(context: android.content.Context, requirement: RecorderPermission) {
+    (context as? MainActivity)?.grant(requirement)
 }
 
 private fun playRecording(context: android.content.Context, uri: Uri) {

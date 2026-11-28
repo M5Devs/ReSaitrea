@@ -39,6 +39,13 @@ SurfaceFlinger --(VirtualDisplay)--> encoder input Surface
         DCIM/ReSaitrea/*.mp4                        PacketHub -> WebSocketSink -> relay
 ```
 
+The MP4 path is ordered so the file is always finalised: the muxer is created
+once, starts only after every expected track reported a format with codec
+config, every sample is clamped to a strictly increasing timestamp, and the
+destination (a pending `MediaStore` row + `ParcelFileDescriptor` on Android 10+)
+is closed and un-pended only after `muxer.stop()` and `muxer.release()`. See
+`core/muxer/Mp4Recorder.kt`.
+
 The tunnel path is **zero copy**: `rs_packet_create_borrowed()` points the
 `EncodedPacket` straight at the codec's output buffer, and the codec buffer is
 released only when the last reference to the packet dies
@@ -88,12 +95,18 @@ attach to a `wss://` relay on a build without TLS. The C ABI also exposes
 
 ## Running on a device
 
-1. Install the APK, open the app and grant microphone + notification access.
-2. Allow "display over other apps" (`SYSTEM_ALERT_WINDOW`) for the floating pill.
-3. Optional: scan the relay's pairing QR in Settings -> Live mode.
-4. Tap the record button. Android shows the screen-capture consent dialog, then
-   the pill appears; drag it anywhere, tap it to expand.
-5. Stop from the pill, the notification or the Quick Settings tile.
+1. Install the APK and open the app. The home screen shows what is still
+   missing; tapping record opens the setup sheet with one button per
+   requirement (microphone, notifications on Android 13+, camera when the
+   facecam is on, and "display over other apps" for the floating controls).
+2. Optional: scan the relay's pairing QR in Settings -> Live mode.
+3. Tap the record button. Android shows the screen-capture consent dialog, then
+   a 3-2-1 countdown (an overlay window when overlay access exists, otherwise
+   in the app), then capture starts - the countdown is not part of the take.
+4. The pill appears; drag it anywhere, tap it to expand. Stop from the pill, the
+   notification or the Quick Settings tile.
+5. If a take was interrupted (process killed, crash), the next launch repairs it
+   automatically; anything left over is listed under Recordings -> Repair.
 
 The relay side is the same one the desktop app and the OBS plugin use; see
 `relay/` and `obs-plugin/`.
@@ -116,9 +129,16 @@ The relay side is the same one the desktop app and the OBS plugin use; see
 | `OverlayGeometryTest` / `CountdownStateTest` | overlay placement and the countdown |
 | `RedactorTest` | token/header/URL redaction, including nested and malformed input |
 | `CrashReportStoreTest` | report parsing, retention, version field, deep stacks |
+| `Mp4RecorderTest` | muxer ordering (no track after start, start only when every track is known, stop before release), PTS clamping, codec-config rejection, error reporting |
+| `Mp4RepairTest` | box walking, AVCC/Annex-B access units, SPS parsing, headerless and truncated files, mdat size 0 |
+| `RecorderRequirementsTest` | onboarding order, blocking vs optional permissions, Android 13 gating |
+| `RecordingJournalTest` | journal escaping, malformed lines, staleness |
 
-Capture, encoding and muxing need a device and are exercised manually; there is
-no emulator in CI (no hardware acceleration).
+`MediaMuxer` is not available on the JVM, so `Mp4Recorder` is driven through a
+`MuxerBackend` fake that records the exact call order; the ordering rules it
+asserts are the ones `MediaMuxer` enforces. Capture, encoding, `MediaStore` and
+the overlay windows need a device and are exercised manually; there is no
+emulator in CI (no hardware acceleration).
 
 ## Known gaps
 
@@ -133,6 +153,10 @@ no emulator in CI (no hardware acceleration).
   triaging still needs the user to paste it somewhere.
 - **Trim re-encodes nothing**, so the cut points snap to the nearest keyframe for
   video; audio samples are cut exactly.
+- **Repair assumes the frame rate.** A rebuilt take (no `moov`) gets evenly
+  spaced timestamps at the encoder's configured fps and loses its audio, because
+  neither is stored outside the sample table. Renaming/re-timing them would need
+  a full re-encode.
 
 ## License
 

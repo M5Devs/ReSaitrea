@@ -246,3 +246,94 @@ and relay config precedence (109 cases).
   the next launch. Nothing is uploaded automatically.
 - Tests: `test_redact.cpp` (core), `RedactorTest.kt` + `CrashReportStoreTest.kt`
   (JVM, 13 cases).
+
+### Milestone 5: Recording Correctness, Onboarding & Video Repair - DONE
+
+#### Why an MP4 comes out unplayable
+
+`MediaMuxer` writes the `moov` atom in `stop()`. Everything that skips or breaks
+that call leaves `ftyp` + `mdat` and nothing a player can open. The Android
+recorder had four ways to get there, all fixed:
+
+- **Timestamps that go backwards.** Pause/resume re-bases the timeline through
+  `PresentationClock`; frames already queued by the encoder arrive with the new
+  shift and can be *lower* than the last written one. `MediaMuxer` throws
+  `timestampUs X < lastTimestampUs Y` and the exception was swallowed, so
+  `stop()` never ran. `Mp4Recorder` (`core/muxer/`) now clamps every sample to
+  strictly increasing timestamps per track and counts the clamps.
+- **Tracks added after `start()`.** `MediaMuxer` silently drops a track added
+  after `start()`. The old code recreated the whole muxer when the audio format
+  arrived first, leaking the first muxer and losing a track. `Mp4Recorder` adds
+  tracks only while stopped, starts exactly once, and starts only after every
+  expected track reported `INFO_OUTPUT_FORMAT_CHANGED` with usable codec config
+  (SPS/PPS for video, AudioSpecificConfig for AAC). A late track is rejected
+  with an error instead of being dropped.
+- **No end-of-stream drain.** `signalEndOfInputStream()` (video) and an
+  `BUFFER_FLAG_END_OF_STREAM` input buffer (audio) are now queued and drained
+  before `codec.stop()`, so the tail of every take - and the final keyframe -
+  reaches the muxer.
+- **Closing the destination too early.** Recording goes straight into a pending
+  `MediaStore` row through a `ParcelFileDescriptor`
+  (`capture/RecordingTarget.kt`). The descriptor is closed and `IS_PENDING` is
+  cleared to `0` only *after* `muxer.stop()` and `muxer.release()`; a failure
+  leaves the row pending instead of publishing a truncated file.
+
+Recovery data outlives the process: `RecordingJournalStore` writes one journal
+entry per take (target URI or working file), removed only when the take
+finalises. `service/RecordingRecovery.kt` runs on the next service creation and
+hands every leftover to the repair tool.
+
+#### Repair tool (`core/repair/Mp4Repair.kt`, `capture/Mp4Repairer.kt`)
+
+Two strategies, cheapest first:
+
+1. `MediaExtractor` can still read the container (tables survived, the tail is
+   damaged): every sample it reports is copied with its original timing and
+   both tracks.
+2. The container is unusable (no `moov` at all): a pure-Kotlin scanner walks the
+   `mdat`, re-groups `[length][NAL]` units (AVCC) or `00 00 01` units
+   (Annex-B, re-framed to AVCC) into access units, recovers SPS/PPS from the
+   bitstream, parses the SPS for the real width/height, and synthesises evenly
+   spaced timestamps at the encoder's frame rate. Audio is not recoverable
+   without a sample table; the UI says so.
+
+The box walker handles `size == 0` (to end of file) and `size == 1`
+(largesize), and the scanner stops at the first truncation instead of inventing
+frames. JVM tests build the exact shape a crash leaves (`ftyp` + `mdat`, no
+`moov`, optional truncated tail, AVCC and Annex-B) and assert sample counts,
+codec config, timing and keyframe flags.
+
+#### Permissions and onboarding
+
+`core/RecorderRequirements.kt` is a pure decision table (sdk, grants, configured
+features) so the ordering is testable:
+
+| Requirement | Blocking | Asked how |
+| --- | --- | --- |
+| `MIC` | yes | `RECORD_AUDIO` runtime request |
+| `NOTIFICATIONS` (API 33+) | yes | `POST_NOTIFICATIONS` runtime request |
+| `CAMERA` (facecam on) | yes | `CAMERA` runtime request |
+| `OVERLAY` (pill / brush / facecam / countdown) | no | `ACTION_MANAGE_OVERLAY_PERMISSION` |
+
+`ui/PermissionSheet.kt` shows one row per missing requirement with a button that
+runs the matching request; the overlay row is optional and the sheet offers
+"Record anyway". The service re-checks at capture time and reports what it could
+not show (`RecorderStatus.warning`), so a refused overlay window is visible in
+the app, not just in logcat.
+
+#### Countdown
+
+The 3-2-1 now runs **inside the service** (`overlay/CountdownWindow.kt` when
+overlay access exists, the same numbers mirrored to the in-app
+`CountdownOverlay` otherwise) and capture begins only after the last tick, so
+the countdown itself is never recorded. This also fixes the tile path, which has
+no activity in front.
+
+#### Notification and foreground service
+
+The recording channel is created by `ReSaitreaApp.ensureChannel()`, called from
+the service too (a tile start may beat the activity), and the service checks
+`areNotificationsEnabled()` / channel importance so a hidden notification
+becomes a warning. The foreground type mask is requested explicitly
+(`mediaProjection`, plus `microphone` and `camera` when the permissions are
+actually granted), which is required on Android 14.

@@ -42,6 +42,7 @@ object Recordings {
         emptyList()
     }
 
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
     private fun queryScoped(context: Context): List<RecordingItem> {
         val resolver = context.contentResolver
         val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)

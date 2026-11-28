@@ -4,10 +4,12 @@ Encode once, distribute smartly: a cross-platform multi-streaming and
 screen-recording ecosystem that fans one encoded stream out to many targets
 without extra CPU or upload bandwidth.
 
-Status: **Milestone 4 complete** - core library, transports, the headless relay
-daemon, the OBS Studio plugin, `wss://` on Android, the rclone cloud bridge and
-crash reporting. See [ARCHITECTURE.md](ARCHITECTURE.md) for the
-design and the RSWire wire protocol.
+Status: **Milestone 5 complete** - core library, transports, the headless relay
+daemon, the OBS Studio plugin, `wss://` on Android, the rclone cloud bridge,
+crash reporting, and (Milestone 5) a reliably finalised MP4 pipeline on Android
+with permission onboarding, an overlay countdown and an in-app repair tool for
+interrupted recordings. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design
+and the RSWire wire protocol.
 
 ## Layout
 

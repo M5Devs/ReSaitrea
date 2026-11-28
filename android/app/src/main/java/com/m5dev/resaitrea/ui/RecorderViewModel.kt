@@ -7,14 +7,26 @@ import android.app.Application
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.Manifest
 import android.content.ServiceConnection
+import android.content.pm.PackageManager
+import android.provider.Settings
 import android.net.Uri
 import android.os.IBinder
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.m5dev.resaitrea.capture.RecordingResult
 import com.m5dev.resaitrea.core.CountdownState
+import com.m5dev.resaitrea.capture.Mp4Repairer
+import com.m5dev.resaitrea.capture.RepairCandidate
+import com.m5dev.resaitrea.capture.RepairCandidates
+import com.m5dev.resaitrea.capture.RepairOutcome
 import com.m5dev.resaitrea.core.EncoderSettings
+import com.m5dev.resaitrea.core.OverlayRequest
+import com.m5dev.resaitrea.core.PermissionSnapshot
+import com.m5dev.resaitrea.core.RecorderPermission
+import com.m5dev.resaitrea.core.RecorderRequirements
 import com.m5dev.resaitrea.core.RelayEndpoint
 import com.m5dev.resaitrea.service.RecorderStatus
 import com.m5dev.resaitrea.service.RecordingService
@@ -42,8 +54,16 @@ class RecorderViewModel(application: Application) : AndroidViewModel(application
     private val _status = MutableStateFlow(RecorderStatus())
     val status: StateFlow<RecorderStatus> = _status.asStateFlow()
 
-    private val _countdown = MutableStateFlow<Int?>(null)
-    val countdown: StateFlow<Int?> = _countdown.asStateFlow()
+    private val _repair = MutableStateFlow(RepairState())
+    val repair: StateFlow<RepairState> = _repair.asStateFlow()
+
+    private val _permissions = MutableStateFlow<List<RecorderPermission>>(emptyList())
+
+    /** Requirements currently missing, in the order the sheet presents them. */
+    val missingPermissions: StateFlow<List<RecorderPermission>> = _permissions.asStateFlow()
+
+    /** Requirements that must be granted before capture may start. */
+    val hasBlockingPermissionProblem: Boolean get() = _permissions.value.any { it.blocking }
 
     private val _recordings = MutableStateFlow<List<RecordingItem>>(emptyList())
     val recordings: StateFlow<List<RecordingItem>> = _recordings.asStateFlow()
@@ -54,7 +74,6 @@ class RecorderViewModel(application: Application) : AndroidViewModel(application
     private var service: RecordingService? = null
     private var bound = false
     private var statusJob: Job? = null
-    private var countdownJob: Job? = null
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
@@ -74,6 +93,7 @@ class RecorderViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun bind() {
+        refreshPermissions()
         if (bound) return
         val context = getApplication<Application>()
         context.bindService(
@@ -147,33 +167,111 @@ class RecorderViewModel(application: Application) : AndroidViewModel(application
     fun togglePause() = service?.togglePause()
         ?: RecordingService.command(getApplication(), RecordingService.ACTION_TOGGLE_PAUSE)
 
-    /** Runs the 3-2-1 countdown, then invokes [onFinished] unless cancelled. */
-    fun startCountdown(seconds: Int, onFinished: () -> Unit) {
-        countdownJob?.cancel()
-        if (seconds <= 0) {
-            onFinished()
-            return
-        }
-        countdownJob = viewModelScope.launch {
-            val state = CountdownState(seconds)
-            _countdown.value = state.remaining
-            while (true) {
-                delay(1_000)
-                val next = state.tick()
-                _countdown.value = next
-                if (next == null) break
+    /**
+     * Cancels the pre-roll countdown. The service owns the countdown, so this
+     * is a command rather than local state.
+     */
+    fun cancelCountdown() {
+        RecordingService.command(getApplication(), RecordingService.ACTION_CANCEL)
+    }
+
+    /** Re-reads the permission state, including `Settings.canDrawOverlays`. */
+    fun refreshPermissions() {
+        val context = getApplication<Application>()
+        val settings = _settings.value
+        val snapshot = PermissionSnapshot(
+            sdkInt = android.os.Build.VERSION.SDK_INT,
+            micGranted = granted(context, Manifest.permission.RECORD_AUDIO),
+            notificationsGranted = android.os.Build.VERSION.SDK_INT < 33 ||
+                granted(context, Manifest.permission.POST_NOTIFICATIONS),
+            overlayGranted = Settings.canDrawOverlays(context),
+            cameraGranted = granted(context, Manifest.permission.CAMERA),
+        )
+        _permissions.value = RecorderRequirements.missing(
+            snapshot = snapshot,
+            overlays = OverlayRequest(
+                floatingPill = settings.floatingPill,
+                brush = settings.brush,
+                facecam = settings.facecam,
+                countdownSeconds = settings.countdownSeconds,
+            ),
+            cameraRequested = settings.facecam,
+        )
+    }
+
+    private fun granted(context: Application, permission: String): Boolean =
+        ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+
+    // ------------------------------------------------------------------ repair
+
+    fun scanForRepair() {
+        _repair.value = _repair.value.copy(scanning = true)
+        viewModelScope.launch {
+            val candidates = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                RepairCandidates.scan(getApplication())
             }
-            _countdown.value = null
-            if (!state.isFinished || state.remaining <= 0) {
-                onFinished()
-            }
+            _repair.value = RepairState(candidates = candidates)
         }
     }
 
-    fun cancelCountdown() {
-        countdownJob?.cancel()
-        countdownJob = null
-        _countdown.value = null
+    fun repairAll() {
+        val candidates = _repair.value.candidates
+        if (candidates.isEmpty() || _repair.value.busy) return
+        viewModelScope.launch {
+            _repair.value = _repair.value.copy(busy = true)
+            val results = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                candidates.map { candidate -> candidate to repairNow(candidate) }
+            }
+            finishRepair(results)
+        }
+    }
+
+    fun repair(candidate: RepairCandidate) {
+        if (_repair.value.busy) return
+        viewModelScope.launch {
+            _repair.value = _repair.value.copy(busy = true)
+            val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                repairNow(candidate)
+            }
+            finishRepair(listOf(candidate to result))
+        }
+    }
+
+    private fun repairNow(candidate: RepairCandidate): RepairOutcome {
+        val context = getApplication<Application>()
+        val fps = _settings.value.encoder.fps
+        return when {
+            candidate.file != null ->
+                Mp4Repairer.repairFile(context, candidate.file, candidate.name, fps)
+            candidate.uri != null ->
+                Mp4Repairer.repair(context, candidate.uri, fps)
+            else -> RepairOutcome(false, error = "nothing to read")
+        }
+    }
+
+    private fun finishRepair(results: List<Pair<RepairCandidate, RepairOutcome>>) {
+        val repaired = results.filter { it.second.ok }
+        val failed = results.filterNot { it.second.ok }
+        _repair.value = _repair.value.copy(
+            busy = false,
+            candidates = _repair.value.candidates - repaired.map { it.first }.toSet(),
+            lastMessage = when {
+                repaired.isNotEmpty() -> {
+                    val outcome = repaired.first().second
+                    "Repaired ${outcome.displayName ?: repaired.first().first.name}" +
+                        " (${outcome.frames} frames)"
+                }
+                failed.isNotEmpty() ->
+                    "Could not repair ${failed.first().first.name}: " +
+                        (failed.first().second.error ?: "unknown error")
+                else -> "Nothing to repair"
+            },
+        )
+        refreshRecordings()
+    }
+
+    fun consumeRepairMessage() {
+        _repair.value = _repair.value.copy(lastMessage = null)
     }
 
     fun refreshRecordings() {
@@ -188,10 +286,14 @@ class RecorderViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun onRecordingFinished(result: RecordingResult) {
-        _message.value = if (result.uri != null) {
-            "Saved ${result.displayName} (${com.m5dev.resaitrea.core.StatsFormat.humanBytes(result.sizeBytes)})"
-        } else {
-            "Recording failed to save"
+        _message.value = when {
+            result.uri != null ->
+                "Saved ${result.displayName} " +
+                    "(${com.m5dev.resaitrea.core.StatsFormat.humanBytes(result.sizeBytes)})"
+            result.frames > 0 ->
+                "The take could not be finished (${result.error ?: "unknown error"}); " +
+                    "use Repair in Recordings to rebuild it"
+            else -> "Recording failed: ${result.error ?: "nothing was written"}"
         }
         refreshRecordings()
     }
@@ -215,3 +317,11 @@ class RecorderViewModel(application: Application) : AndroidViewModel(application
         fun uriFor(context: Context, item: RecordingItem): Uri = item.uri
     }
 }
+
+/** Progress and results of the repair tool. */
+data class RepairState(
+    val scanning: Boolean = false,
+    val busy: Boolean = false,
+    val candidates: List<RepairCandidate> = emptyList(),
+    val lastMessage: String? = null,
+)

@@ -13,6 +13,7 @@ import android.os.SystemClock
 import android.util.Log
 import com.m5dev.resaitrea.core.EncoderSettings
 import com.m5dev.resaitrea.core.PresentationClock
+import com.m5dev.resaitrea.core.muxer.Mp4Recorder
 import com.m5dev.resaitrea.live.CodecBufferReleaser
 import com.m5dev.resaitrea.live.LiveStreamController
 import com.m5dev.resaitrea.live.RelayStats
@@ -27,7 +28,10 @@ data class RecordingResult(
     val sizeBytes: Long,
     val frames: Long,
     val displayName: String,
-)
+    val error: String? = null,
+) {
+    val ok: Boolean get() = uri != null && error == null
+}
 
 data class RecordingStats(
     val elapsedMs: Long,
@@ -45,6 +49,11 @@ data class RecordingStats(
  * Pause does not tear anything down. The encoders are suspended, the pause span
  * is recorded, and every timestamp written to the muxer and to the tunnel is
  * shifted by `PresentationClock`, so the file has no dead gap.
+ *
+ * Stopping is ordered: both encoders drain their end-of-stream buffers first,
+ * then [Mp4Recorder.finish] stops and releases the muxer, and only then does the
+ * [RecordingTarget] close its descriptor / clear `IS_PENDING`. Closing the
+ * destination any earlier is what produces an MP4 with no `moov`.
  */
 class ScreenRecorder(
     private val context: Context,
@@ -52,6 +61,7 @@ class ScreenRecorder(
     private val projection: MediaProjection,
     private val live: LiveStreamController,
     private val displayName: String,
+    private val target: RecordingTarget,
 ) {
     private val clock = PresentationClock()
     private val startedAtMs = SystemClock.elapsedRealtime()
@@ -65,24 +75,18 @@ class ScreenRecorder(
     private var paused = false
     private var videoTrack = -1
     private var audioTrack = -1
-    private var outputFile: File? = null
 
     val isPaused: Boolean get() = paused
-    val file: File? get() = outputFile
+    val file: File? get() = target.workingFile
 
     fun start(): Boolean {
-        val directory = File(context.cacheDir, "recordings").apply { mkdirs() }
-        val file = File(directory, "capture-${System.currentTimeMillis()}.mp4")
-        outputFile = file
-
-        val recorder = Mp4Recorder(file, expectAudio = settings.audioEnabled)
-        muxer = recorder
+        beginMuxer()?.let { } ?: return false
 
         val videoEncoder = VideoEncoder(
             settings = settings,
-            onFormat = { format -> handleVideoFormat(recorder, format) },
+            onFormat = { format -> handleVideoFormat(format) },
             onFrame = { codec, index, buffer, info, keyframe ->
-                handleVideoFrame(recorder, codec, index, buffer, info, keyframe)
+                handleVideoFrame(codec, index, buffer, info, keyframe)
             },
         )
         video = videoEncoder
@@ -120,25 +124,39 @@ class ScreenRecorder(
             val capture = AudioCapture(
                 settings = settings,
                 projection = projection,
-                onFormat = { format -> handleAudioFormat(recorder, format) },
-                onEncoded = { buffer, info -> handleAudioFrame(recorder, buffer, info) },
+                baseUs = nowUs(),
+                toOutputTime = clock::toOutputTime,
+                onFormat = { format -> handleAudioFormat(format) },
+                onEncoded = { buffer, info -> handleAudioFrame(buffer, info) },
             )
             audio = capture
             if (capture.prepare(context)) {
                 capture.start()
             } else {
                 // No audio at all: let the muxer start with video only.
-                recorder.skipAudio()
+                muxer?.skipAudio()
                 audio = null
+                requestKeyFrameIfMuxerJustStarted()
             }
         } else {
-            recorder.skipAudio()
+            muxer?.skipAudio()
         }
 
         Log.i(TAG, "recording ${videoEncoder.configuredWidth}x" +
-            "${videoEncoder.configuredHeight}@${settings.fps} " +
-            "-> ${file.absolutePath}")
+            "${videoEncoder.configuredHeight}@${settings.fps} -> $displayName")
         return true
+    }
+
+    /** Creates the muxer and the recorder that enforces its start/stop rules. */
+    private fun beginMuxer(): Mp4Recorder? {
+        if (muxer != null) return muxer
+        val backend = try {
+            target.openBackend()
+        } catch (error: Exception) {
+            Log.e(TAG, "cannot open ${displayName} for writing", error)
+            return null
+        }
+        return Mp4Recorder(backend, expectAudio = settings.audioEnabled).also { muxer = it }
     }
 
     fun pause() {
@@ -158,7 +176,11 @@ class ScreenRecorder(
         video?.requestKeyFrame()
     }
 
-    /** Stops everything, finalises the file and publishes it to the gallery. */
+    /**
+     * Drains both encoders, finalises the muxer and the destination, and
+     * reports what happened. The muxer is stopped even when a write failed,
+     * because that is what writes the `moov` atom.
+     */
     fun stop(): RecordingResult {
         val elapsed = SystemClock.elapsedRealtime() - startedAtMs
         video?.setSuspended(false)
@@ -170,26 +192,28 @@ class ScreenRecorder(
         audio = null
 
         val recorder = muxer
-        val frames = recorder?.frames ?: 0L
-        val wroteFile = recorder?.stop() ?: 0L
         muxer = null
-
-        val file = outputFile
-        val uri = if (file != null && wroteFile > 0L) {
-            MediaStoreExport.publish(context, file, displayName)
-        } else {
-            file?.delete()
-            null
+        val result = recorder?.finish()
+        val uri = target.complete(result ?: noMuxerResult())
+        if (result != null && !result.ok) {
+            Log.w(TAG, "muxer reported: ${result.error}; kept ${target.workingFile?.name ?: displayName}")
         }
-        Log.i(TAG, "finished: $displayName, ${wroteFile / 1024} KiB, $frames frames, " +
+
+        Log.i(TAG, "finished: $displayName, ${result?.bytes ?: 0L} bytes, " +
+            "${result?.samples ?: 0L} samples, clamped=${result?.clampedTimestamps ?: 0L}, " +
             "relay=${live.statsSummary()}")
         return RecordingResult(
-            file = if (uri != null) null else file,
+            file = if (uri != null) null else target.workingFile,
             uri = uri,
             durationMs = (elapsed - pausedMs.get()).coerceAtLeast(0L),
-            sizeBytes = wroteFile,
-            frames = frames,
+            sizeBytes = result?.bytes ?: 0L,
+            frames = result?.samples ?: 0L,
             displayName = displayName,
+            error = when {
+                result == null -> "no muxer"
+                uri == null -> result.error ?: "the recording could not be saved"
+                else -> null
+            },
         )
     }
 
@@ -197,26 +221,46 @@ class ScreenRecorder(
         val elapsed = SystemClock.elapsedRealtime() - startedAtMs - pausedMs.get()
         return RecordingStats(
             elapsedMs = if (paused) pauseStartMs - startedAtMs - pausedMs.get() else elapsed,
-            frames = muxer?.frames ?: 0L,
-            bytes = muxer?.bytes ?: 0L,
+            frames = muxer?.sampleCount ?: 0L,
+            bytes = muxer?.byteCount ?: 0L,
             paused = paused,
             relay = live.relayStats(),
             internalAudio = audio?.internalAudioActive ?: false,
         )
     }
 
-    private fun handleVideoFormat(recorder: Mp4Recorder, format: MediaFormat) {
-        recorder.addVideoTrack(format)
-        videoTrack = recorder.videoTrackIndex
+    private fun handleVideoFormat(format: MediaFormat) {
+        val trackFormat = format.toTrackFormat(settings.fps) ?: return
+        val track = muxer?.addVideoTrack(trackFormat) ?: return
+        videoTrack = track
+        if (track < 0) {
+            Log.e(TAG, "video track rejected: ${muxer?.lastError}")
+        }
     }
 
-    private fun handleAudioFormat(recorder: Mp4Recorder, format: MediaFormat) {
-        recorder.addAudioTrack(format)
-        audioTrack = recorder.audioTrackIndex
+    private fun handleAudioFormat(format: MediaFormat) {
+        val trackFormat = format.toTrackFormat() ?: return
+        val track = muxer?.addAudioTrack(trackFormat) ?: return
+        audioTrack = track
+        if (track < 0) {
+            Log.e(TAG, "audio track rejected: ${muxer?.lastError}")
+            return
+        }
+        requestKeyFrameIfMuxerJustStarted()
+    }
+
+    /**
+     * Frames that arrive before every track is known cannot be muxed, so the
+     * take starts on the first *kept* frame - which must be an IDR or the first
+     * seconds decode into artifacts.
+     */
+    private fun requestKeyFrameIfMuxerJustStarted() {
+        if (muxer?.isStarted == true && muxer?.sampleCount == 0L) {
+            video?.requestKeyFrame()
+        }
     }
 
     private fun handleVideoFrame(
-        recorder: Mp4Recorder,
         codec: MediaCodec,
         codecIndex: Int,
         buffer: java.nio.ByteBuffer,
@@ -224,8 +268,14 @@ class ScreenRecorder(
         keyframe: Boolean,
     ) {
         val adjusted = shiftedInfo(info)
-        val track = bufferIndex(recorder, isVideo = true)
-        recorder.write(track, buffer, adjusted)
+        muxer?.write(
+            buffer = buffer,
+            offset = adjusted.offset,
+            size = adjusted.size,
+            ptsUs = adjusted.presentationTimeUs,
+            flags = info.flags.toSampleFlags(),
+            isVideo = true,
+        )
 
         // Hand the buffer to the core without copying it. The hub keeps the
         // pointer valid and returns the buffer to the codec when the last sink
@@ -248,13 +298,18 @@ class ScreenRecorder(
     }
 
     private fun handleAudioFrame(
-        recorder: Mp4Recorder,
         buffer: java.nio.ByteBuffer,
         info: MediaCodec.BufferInfo,
     ) {
-        val track = bufferIndex(recorder, isVideo = false)
         val adjusted = shiftedInfo(info)
-        recorder.write(track, buffer, adjusted)
+        muxer?.write(
+            buffer = buffer,
+            offset = adjusted.offset,
+            size = adjusted.size,
+            ptsUs = adjusted.presentationTimeUs,
+            flags = info.flags.toSampleFlags(),
+            isVideo = false,
+        )
 
         // Audio frames are ~1 KiB and the codec recycles them immediately, so
         // they are copied into the hub instead of borrowed.
@@ -271,13 +326,6 @@ class ScreenRecorder(
         )
     }
 
-    private fun bufferIndex(recorder: Mp4Recorder, isVideo: Boolean): Int =
-        if (isVideo) {
-            if (videoTrack < 0) recorder.videoTrackIndex else videoTrack
-        } else {
-            if (audioTrack < 0) recorder.audioTrackIndex else audioTrack
-        }
-
     /** Rewrites the encoder timestamp onto the pause-compensated timeline. */
     private fun shiftedInfo(info: MediaCodec.BufferInfo): MediaCodec.BufferInfo {
         val copy = MediaCodec.BufferInfo()
@@ -287,6 +335,16 @@ class ScreenRecorder(
 
     private fun nowUs(): Long = SystemClock.elapsedRealtimeNanos() / 1000
 
+    private fun noMuxerResult() = Mp4Recorder.Result(
+        started = false,
+        stopped = false,
+        samples = 0L,
+        bytes = 0L,
+        clampedTimestamps = 0L,
+        droppedSamples = 0L,
+        error = "the muxer never started",
+    )
+
     private fun teardown() {
         video?.stop()
         video = null
@@ -294,10 +352,9 @@ class ScreenRecorder(
         audio = null
         virtualDisplay?.release()
         virtualDisplay = null
-        muxer?.stop()
+        muxer?.finish()
         muxer = null
-        outputFile?.delete()
-        outputFile = null
+        target.discard()
     }
 
     companion object {

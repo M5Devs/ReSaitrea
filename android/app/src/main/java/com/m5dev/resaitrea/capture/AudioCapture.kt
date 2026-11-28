@@ -25,10 +25,18 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Both sources are read on one thread, mixed as PCM with per-source gain and
  * encoded once into AAC-LC. A single audio track keeps the MP4 playable
  * everywhere and avoids running two AAC encoders for the same timeline.
+ *
+ * [stop] queues an end-of-stream input buffer and lets the encoder emit its last
+ * frames before the codec is stopped, so the audio track does not end short of
+ * the video track.
  */
 class AudioCapture(
     private val settings: EncoderSettings,
     private val projection: MediaProjection?,
+    /** Origin of the synthetic audio counter on the monotonic clock. */
+    private val baseUs: Long,
+    /** Maps a capture timestamp onto the pause-compensated timeline. */
+    private val toOutputTime: (Long) -> Long,
     private val onFormat: (MediaFormat) -> Unit,
     private val onEncoded: (java.nio.ByteBuffer, MediaCodec.BufferInfo) -> Unit,
 ) {
@@ -37,6 +45,7 @@ class AudioCapture(
     private var playback: AudioRecord? = null
     private var thread: Thread? = null
     private val running = AtomicBoolean(false)
+    private val endOfStreamSeen = AtomicBoolean(false)
     private var capturedPtsUs = 0L
 
     var internalAudioActive = false
@@ -149,8 +158,26 @@ class AudioCapture(
             val micChunk = if (micRead > 0) micBuffer.copyOf(micRead) else ShortArray(0)
             val playbackChunk = if (playbackRead > 0) playbackBuffer.copyOf(playbackRead) else ShortArray(0)
             val mixed = AudioMix.mix(micChunk, playbackChunk, micGain, playbackGain)
-            encode(codec, mixed, info)
+            queue(codec, mixed)
+            drain(codec, info)
         }
+
+        // Flush what the encoder still holds so the audio track matches the video.
+        val inputIndex = codec.dequeueInputBuffer(EOS_TIMEOUT_US)
+        if (inputIndex >= 0) {
+            codec.queueInputBuffer(
+                inputIndex,
+                0,
+                0,
+                toOutputTime(baseUs + capturedPtsUs),
+                MediaCodec.BUFFER_FLAG_END_OF_STREAM,
+            )
+        }
+        val deadline = android.os.SystemClock.elapsedRealtime() + DRAIN_TIMEOUT_MS
+        while (!endOfStreamSeen.get() && android.os.SystemClock.elapsedRealtime() < deadline) {
+            drain(codec, info)
+        }
+        Log.i(TAG, "audio pump finished (eos=${endOfStreamSeen.get()})")
     }
 
     private fun read(record: AudioRecord, target: ShortArray): Int {
@@ -158,27 +185,30 @@ class AudioCapture(
         return count.coerceAtLeast(0)
     }
 
-    private fun encode(codec: MediaCodec, samples: ShortArray, info: MediaCodec.BufferInfo) {
+    private fun queue(codec: MediaCodec, samples: ShortArray) {
         if (samples.isEmpty()) return
         val inputIndex = codec.dequeueInputBuffer(DEQUEUE_TIMEOUT_US)
-        if (inputIndex >= 0) {
-            val input = codec.getInputBuffer(inputIndex) ?: return
-            input.clear()
-            input.order(java.nio.ByteOrder.LITTLE_ENDIAN)
-            input.asShortBuffer().put(samples)
-            val bytes = samples.size * 2
-            val ptsUs = capturedPtsUs
-            codec.queueInputBuffer(inputIndex, 0, bytes, ptsUs, 0)
-            capturedPtsUs += samples.size.toLong() * 1_000_000L /
-                (settings.sampleRate.toLong() * settings.channels)
-        }
+        if (inputIndex < 0) return
+        val input = codec.getInputBuffer(inputIndex) ?: return
+        input.clear()
+        input.order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        input.asShortBuffer().put(samples)
+        val bytes = samples.size * 2
+        // The counter is wall-clock based so a pause is compensated exactly like
+        // the video track; without this the audio drifts behind after a pause.
+        codec.queueInputBuffer(inputIndex, 0, bytes, toOutputTime(baseUs + capturedPtsUs), 0)
+        capturedPtsUs += samples.size.toLong() * 1_000_000L /
+            (settings.sampleRate.toLong() * settings.channels)
+    }
 
+    private fun drain(codec: MediaCodec, info: MediaCodec.BufferInfo) {
         while (true) {
             val outputIndex = codec.dequeueOutputBuffer(info, 0)
             when {
                 outputIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> return
                 outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> onFormat(codec.outputFormat)
                 outputIndex >= 0 -> {
+                    val endOfStream = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                     val buffer = codec.getOutputBuffer(outputIndex)
                     if (buffer != null && info.size > 0 &&
                         info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0
@@ -188,7 +218,10 @@ class AudioCapture(
                         onEncoded(buffer, info)
                     }
                     codec.releaseOutputBuffer(outputIndex, false)
-                    if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return
+                    if (endOfStream) {
+                        endOfStreamSeen.set(true)
+                        return
+                    }
                 }
             }
         }
@@ -240,6 +273,8 @@ class AudioCapture(
     companion object {
         private const val TAG = "ReSaitreaAudio"
         private const val DEQUEUE_TIMEOUT_US = 10_000L
-        private const val STOP_JOIN_MS = 1_500L
+        private const val EOS_TIMEOUT_US = 100_000L
+        private const val DRAIN_TIMEOUT_MS = 1_500L
+        private const val STOP_JOIN_MS = 2_000L
     }
 }

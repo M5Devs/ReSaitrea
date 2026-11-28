@@ -11,14 +11,6 @@ import android.view.Surface
 import com.m5dev.resaitrea.core.EncoderSettings
 import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * H.264 encoder fed by a `Surface` (the `VirtualDisplay` renders straight into
- * it, so frames never pass through the CPU).
- *
- * The drain loop runs on its own thread with a short timeout: a blocking
- * `dequeueOutputBuffer` with -1 would make `stop()` hang after the input surface
- * is released.
- */
 /** Receives one encoded frame. The handler must return the buffer to the codec. */
 fun interface VideoFrameHandler {
     fun onFrame(
@@ -30,6 +22,15 @@ fun interface VideoFrameHandler {
     )
 }
 
+/**
+ * H.264 encoder fed by a `Surface` (the `VirtualDisplay` renders straight into
+ * it, so frames never pass through the CPU).
+ *
+ * [stop] signals end-of-stream and waits for the encoder to emit everything it
+ * holds before the codec is torn down. Skipping that drops the tail of every
+ * take - the last seconds, and often the final keyframe a player needs to find
+ * the end of the file.
+ */
 class VideoEncoder(
     private val settings: EncoderSettings,
     private val onFormat: (MediaFormat) -> Unit,
@@ -39,8 +40,10 @@ class VideoEncoder(
     private var inputSurface: Surface? = null
     private var thread: Thread? = null
     private val running = AtomicBoolean(false)
+    private val endOfStreamSeen = AtomicBoolean(false)
     private val suspended = AtomicBoolean(false)
     private var firstFrameLogged = false
+
     var configuredWidth = 0
         private set
     var configuredHeight = 0
@@ -125,7 +128,14 @@ class VideoEncoder(
                             "${format.getIntegerOrDefault(MediaFormat.KEY_HEIGHT, configuredHeight)}")
                         onFormat(format)
                     }
-                    index >= 0 -> handleOutput(encoder, index, info)
+                    index >= 0 -> {
+                        val eos = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                        handleOutput(encoder, index, info)
+                        if (eos) {
+                            endOfStreamSeen.set(true)
+                            break
+                        }
+                    }
                 }
             } catch (error: IllegalStateException) {
                 if (running.get()) {
@@ -134,6 +144,7 @@ class VideoEncoder(
                 break
             }
         }
+        Log.i(TAG, "video drain finished (eos=${endOfStreamSeen.get()})")
     }
 
     private fun handleOutput(encoder: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
@@ -173,17 +184,36 @@ class VideoEncoder(
             fourth.toInt() == 1
     }
 
+    /**
+     * Ends the stream, waits for the encoder to drain what it holds, then tears
+     * the codec down. Safe to call when the encoder never started.
+     */
     fun stop() {
+        val encoder = codec
+        if (encoder != null && thread != null) {
+            try {
+                encoder.signalEndOfInputStream()
+            } catch (error: IllegalStateException) {
+                Log.w(TAG, "signalEndOfInputStream failed", error)
+            }
+            val deadline = android.os.SystemClock.elapsedRealtime() + DRAIN_TIMEOUT_MS
+            while (!endOfStreamSeen.get() && android.os.SystemClock.elapsedRealtime() < deadline) {
+                Thread.sleep(DRAIN_POLL_MS)
+            }
+            if (!endOfStreamSeen.get()) {
+                Log.w(TAG, "encoder did not report end-of-stream within ${DRAIN_TIMEOUT_MS}ms")
+            }
+        }
         running.set(false)
         thread?.join(STOP_JOIN_MS)
         thread = null
         try {
-            codec?.stop()
+            encoder?.stop()
         } catch (error: IllegalStateException) {
             Log.w(TAG, "video codec stop failed", error)
         }
         try {
-            codec?.release()
+            encoder?.release()
         } catch (error: IllegalStateException) {
             Log.w(TAG, "video codec release failed", error)
         }
@@ -211,7 +241,8 @@ class VideoEncoder(
         private const val TAG = "ReSaitreaVideo"
         const val MIME_TYPE = MediaFormat.MIMETYPE_VIDEO_AVC
         private const val DEQUEUE_TIMEOUT_US = 10_000L
+        private const val DRAIN_TIMEOUT_MS = 2_000L
+        private const val DRAIN_POLL_MS = 10L
         private const val STOP_JOIN_MS = 1_500L
     }
 }
-
