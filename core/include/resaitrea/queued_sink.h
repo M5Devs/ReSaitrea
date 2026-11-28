@@ -50,6 +50,12 @@ class QueuedSink : public IPacketSink {
   // Waits until the queue is empty. Returns false on timeout.
   bool flush(std::chrono::milliseconds timeout = std::chrono::seconds(5));
 
+  // Lifecycle for code that builds sinks generically (plugins, relay). The
+  // defaults only start/stop the worker; transports override them to open and
+  // close their connection around it.
+  virtual bool start(std::string* error = nullptr);
+  virtual void stop();
+
  protected:
   void start_worker();
   void stop_worker();

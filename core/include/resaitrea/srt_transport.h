@@ -45,8 +45,8 @@ class SrtSink final : public QueuedSink {
   explicit SrtSink(SrtSinkConfig config);
   ~SrtSink() override;
 
-  bool start(std::string* error = nullptr);
-  void stop();
+  bool start(std::string* error = nullptr) override;
+  void stop() override;
 
   [[nodiscard]] bool is_connected() const;
   [[nodiscard]] std::string last_error() const;

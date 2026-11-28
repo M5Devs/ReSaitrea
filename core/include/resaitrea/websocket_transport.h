@@ -37,8 +37,8 @@ class WebSocketSink final : public QueuedSink {
   ~WebSocketSink() override;
 
   // Starts the connection (asynchronous) and the sender thread.
-  bool start(std::string* error = nullptr);
-  void stop();
+  bool start(std::string* error = nullptr) override;
+  void stop() override;
 
   // Blocks until the socket is open (or the timeout elapses).
   bool wait_connected(std::chrono::milliseconds timeout);
