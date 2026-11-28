@@ -224,7 +224,17 @@ typedef struct rs_ws_sink_config {
   const char* url;     /* ws://host:port/path or wss://host/path */
   const char* token;   /* optional, appended as ?token=... */
   size_t max_queue;    /* outgoing queue depth; 0 = library default */
+  /* TLS material for wss://. All optional: NULL means "system trust store"
+   * for ca_file, and no client certificate for the other two. Paths are PEM. */
+  const char* tls_ca_file;
+  const char* tls_client_cert_file;
+  const char* tls_client_key_file;
+  int tls_insecure_skip_verify; /* 1 = no certificate check (tests only) */
 } rs_ws_sink_config;
+
+/* 1 when this build can open wss:// tunnels (a TLS backend is compiled in),
+ * 0 for ws://-only builds. Independent of RESAITREA_ENABLE_WEBSOCKET. */
+RS_API int rs_websocket_tls_supported(void);
 
 typedef struct rs_ws_stats {
   size_t struct_size;

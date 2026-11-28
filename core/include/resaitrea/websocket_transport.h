@@ -17,6 +17,10 @@
 
 namespace resaitrea {
 
+// True when this build can open wss:// connections (IXWebSocket was compiled
+// with a TLS backend: mbedTLS on Android, OpenSSL on desktop).
+[[nodiscard]] bool websocket_tls_supported() noexcept;
+
 // Client side of the WSS tunnel: encodes packets with RSWire and pushes them
 // over a WebSocket binary message stream. This is how a device reaches a relay
 // that only exposes an HTTP port (Render, Cloud Run, Fly, ...).
@@ -29,6 +33,14 @@ struct WebSocketSinkConfig {
   bool auto_reconnect = true;
   int reconnect_min_wait_ms = 250;
   wire::Limits limits{};
+
+  // TLS material, used when the URL is wss://. Empty ca_file means the system
+  // trust store; a PEM path pins a private CA (self-signed relays, tests).
+  std::string tls_ca_file;
+  std::string tls_client_cert_file;
+  std::string tls_client_key_file;
+  // Test-only escape hatch: skip certificate/hostname validation.
+  bool tls_insecure_skip_verify = false;
 };
 
 class WebSocketSink final : public QueuedSink {
@@ -45,6 +57,9 @@ class WebSocketSink final : public QueuedSink {
   [[nodiscard]] bool is_connected() const;
 
   [[nodiscard]] const std::string& url() const;
+
+  // Last transport error seen by the socket thread ("" when the link is fine).
+  [[nodiscard]] std::string last_error() const;
 
  protected:
   bool send_one(const PacketPtr& packet) override;
@@ -74,6 +89,13 @@ struct WebSocketSourceConfig {
   std::string token;  // optional shared secret
   std::string health_path = "/healthz";
   std::size_t max_payload = wire::kDefaultMaxPayload;
+
+  // Terminate TLS here: when both are set the same port serves wss:// and
+  // https:// (PEM paths). Ignored by builds without a TLS backend.
+  std::string tls_cert_file;
+  std::string tls_key_file;
+  // Optional CA bundle for client certificates (mutual TLS).
+  std::string tls_ca_file;
 };
 
 class WebSocketSource {

@@ -10,6 +10,7 @@
 
 #include "resaitrea/ffmpeg_mux_sink.h"
 #include "resaitrea/packet_hub.h"
+#include "resaitrea/redact.h"
 #include "resaitrea/srt_transport.h"
 #include "resaitrea/websocket_transport.h"
 
@@ -140,7 +141,11 @@ bool Pipeline::start(const PipelineConfig& config, std::string* error) {
 
   // Rolls back both the partially built generation and anything already
   // committed, so a failed start leaves no thread or socket behind.
-  const auto fail = [&](const std::string& message) {
+  // Errors reach OBS's log, the output's "last error" field and (on a crash)
+  // the user's clipboard, so they are sanitised at the source: relay URLs carry
+  // tokens in their query strings.
+  const auto fail = [&](const std::string& raw_message) {
+    const std::string message = resaitrea::redact_secrets(raw_message);
     std::vector<Impl::Entry> committed;
     {
       std::lock_guard<std::mutex> lock(impl_->mutex);

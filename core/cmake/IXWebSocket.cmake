@@ -6,30 +6,65 @@ if(NOT DEFINED CMAKE_POLICY_VERSION_MINIMUM)
   set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING "Policy floor for legacy subprojects" FORCE)
 endif()
 
-# TLS needs OpenSSL built for the target. On Android that means an ABI-matched
-# prebuilt tree, so it is opt-in: without it `ws://` works and the sink rejects
-# `wss://` with an explicit error instead of failing at the handshake.
-if(ANDROID)
-  set(_rs_ws_tls OFF)
-  if(RESAITREA_ANDROID_OPENSSL_DIR)
-    list(APPEND CMAKE_PREFIX_PATH "${RESAITREA_ANDROID_OPENSSL_DIR}")
-    find_package(OpenSSL QUIET)
-    if(OPENSSL_FOUND)
-      set(_rs_ws_tls ON)
-    else()
-      message(STATUS "ReSaitrea: RESAITREA_ANDROID_OPENSSL_DIR set but OpenSSL "
-                     "not found, building without TLS (ws:// only)")
+option(RESAITREA_WEBSOCKET_TLS "Build the tunnel with TLS so wss:// works" ON)
+
+# Backend selection:
+#   desktop -> OpenSSL from the system (or mbedTLS when the backend is forced)
+#   Android -> mbedTLS, fetched and cross-compiled, because the NDK ships no TLS
+#              library. A prebuilt OpenSSL tree still wins when the caller sets
+#              RESAITREA_ANDROID_OPENSSL_DIR.
+set(RESAITREA_WEBSOCKET_TLS_BACKEND "auto" CACHE STRING
+    "TLS backend for the tunnel: auto, openssl, mbedtls or none")
+set_property(CACHE RESAITREA_WEBSOCKET_TLS_BACKEND PROPERTY STRINGS
+             auto openssl mbedtls none)
+
+set(_rs_ws_tls OFF)
+set(_rs_ws_backend "none")
+
+if(RESAITREA_WEBSOCKET_TLS AND NOT RESAITREA_WEBSOCKET_TLS_BACKEND STREQUAL "none")
+  if(RESAITREA_WEBSOCKET_TLS_BACKEND STREQUAL "mbedtls")
+    set(_rs_ws_backend "mbedtls")
+  elseif(RESAITREA_WEBSOCKET_TLS_BACKEND STREQUAL "openssl")
+    set(_rs_ws_backend "openssl")
+  elseif(ANDROID)
+    if(RESAITREA_ANDROID_OPENSSL_DIR)
+      list(APPEND CMAKE_PREFIX_PATH "${RESAITREA_ANDROID_OPENSSL_DIR}")
+      find_package(OpenSSL QUIET)
+      if(OPENSSL_FOUND)
+        set(_rs_ws_backend "openssl")
+      endif()
+    endif()
+    if(_rs_ws_backend STREQUAL "none")
+      set(_rs_ws_backend "mbedtls")
     endif()
   else()
-    message(STATUS "ReSaitrea: Android build without TLS (ws:// only); set "
-                   "RESAITREA_ANDROID_OPENSSL_DIR to enable wss://")
+    set(_rs_ws_backend "openssl")
   endif()
-  # The NDK has no zlib headers in the CMake package config and we do not use
-  # permessage-deflate on the tunnel; async DNS is unnecessary for Android.
+endif()
+
+if(_rs_ws_backend STREQUAL "mbedtls")
+  include(${CMAKE_CURRENT_LIST_DIR}/MbedTLS.cmake)
+  set(USE_MBED_TLS ON CACHE BOOL "" FORCE)
+  set(USE_OPEN_SSL OFF CACHE BOOL "" FORCE)
+  set(_rs_ws_tls ON)
+elseif(_rs_ws_backend STREQUAL "openssl")
+  if(NOT OPENSSL_FOUND)
+    find_package(OpenSSL REQUIRED)
+  endif()
+  set(USE_OPEN_SSL ON CACHE BOOL "" FORCE)
+  set(_rs_ws_tls ON)
+endif()
+
+if(NOT _rs_ws_tls)
+  message(STATUS "ReSaitrea: WebSocket built without TLS (ws:// only)")
+endif()
+
+# The NDK has no zlib headers in the CMake package config and we do not use
+# permessage-deflate on the tunnel; async DNS is unnecessary on Android.
+if(ANDROID)
   set(USE_ZLIB OFF CACHE BOOL "" FORCE)
   set(USE_ASYNC_DNS OFF CACHE BOOL "" FORCE)
 else()
-  set(_rs_ws_tls ON)
   set(USE_ZLIB ON CACHE BOOL "" FORCE)
   set(USE_ASYNC_DNS ON CACHE BOOL "" FORCE)
 endif()
@@ -48,3 +83,17 @@ FetchContent_Declare(
 )
 
 FetchContent_MakeAvailable(ixwebsocket)
+
+if(_rs_ws_backend STREQUAL "mbedtls")
+  # IXWebSocket only defines this when it runs find_package(MbedTLS) itself; we
+  # hand it MBEDTLS_FOUND, so the 3.x API switch has to be added here. Without
+  # it IXSocketMbedTLS.cpp compiles against the mbedTLS 2.x API and fails.
+  target_compile_definitions(ixwebsocket
+    PUBLIC IXWEBSOCKET_USE_TLS
+    PRIVATE IXWEBSOCKET_USE_MBED_TLS_MIN_VERSION_3)
+  target_link_libraries(ixwebsocket PUBLIC mbedtls mbedx509 mbedcrypto)
+endif()
+
+set(RESAITREA_WEBSOCKET_TLS_ENABLED ${_rs_ws_tls} CACHE INTERNAL "TLS backend active")
+set(RESAITREA_WEBSOCKET_TLS_BACKEND_USED ${_rs_ws_backend} CACHE INTERNAL "TLS backend in use")
+message(STATUS "ReSaitrea: WebSocket TLS backend: ${_rs_ws_backend}")

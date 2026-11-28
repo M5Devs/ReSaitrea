@@ -38,13 +38,20 @@ bool wait_for(const std::function<bool()>& predicate,
   return predicate();
 }
 
-rs_ws_sink_config ws_config(const std::string& url, const std::string& token) {
-  rs_ws_sink_config config{};
-  config.struct_size = sizeof(rs_ws_sink_config);
-  config.url = url.c_str();
-  config.token = token.empty() ? nullptr : token.c_str();
-  return config;
-}
+// Owns the strings a rs_ws_sink_config points at: the C struct only borrows
+// them, so they must outlive every call that reads it.
+struct WsSinkConfig {
+  explicit WsSinkConfig(std::string url_value, std::string token_value = {})
+      : url(std::move(url_value)), token(std::move(token_value)) {
+    value.struct_size = sizeof(rs_ws_sink_config);
+    value.url = url.c_str();
+    value.token = token.empty() ? nullptr : token.c_str();
+  }
+
+  std::string url;
+  std::string token;
+  rs_ws_sink_config value{};
+};
 
 }  // namespace
 
@@ -71,10 +78,10 @@ TEST(CApiTunnel, AttachesTheBuiltInWebSocketSink) {
 
   const std::string url =
       "ws://127.0.0.1:" + std::to_string(source.port()) + "/stream";
-  rs_ws_sink_config config = ws_config(url, "t0ken");
+  const WsSinkConfig config(url, "t0ken");
   rs_sink* sink = nullptr;
   const rs_status attach =
-      rs_hub_add_websocket_sink(hub, &config, RS_SINK_PRIMARY, &sink);
+      rs_hub_add_websocket_sink(hub, &config.value, RS_SINK_PRIMARY, &sink);
   ASSERT_EQ(attach, RS_OK) << rs_hub_last_error(hub);
   ASSERT_NE(sink, nullptr);
 

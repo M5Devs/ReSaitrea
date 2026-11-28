@@ -5,12 +5,12 @@ plugins {
 }
 
 android {
-    namespace = "dev.resaitrea.app"
+    namespace = "com.m5dev.resaitrea"
     compileSdk = 34
     ndkVersion = "26.1.10909125"
 
     defaultConfig {
-        applicationId = "dev.resaitrea.app"
+        applicationId = "com.m5dev.resaitrea"
         minSdk = 26
         targetSdk = 34
         versionCode = 1

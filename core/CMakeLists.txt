@@ -10,12 +10,17 @@
 if(ANDROID)
   set(_rs_ffmpeg_default OFF)
   set(_rs_srt_default OFF)
+  # rclone is a desktop daemon feature: it fork/execs a binary the app cannot ship.
+  set(_rs_rclone_default OFF)
 else()
   set(_rs_ffmpeg_default ON)
   set(_rs_srt_default ON)
+  set(_rs_rclone_default ON)
 endif()
 
 option(RESAITREA_ENABLE_WEBSOCKET "Build the WebSocket tunnel transport (IXWebSocket)" ON)
+option(RESAITREA_ENABLE_RCLONE
+       "Build the rclone cloud bridge (POSIX process + HTTP controller)" ${_rs_rclone_default})
 option(RESAITREA_ENABLE_FFMPEG "Build the FFmpeg mux transport when FFmpeg is available" ${_rs_ffmpeg_default})
 option(RESAITREA_ENABLE_SRT "Build the SRT transport when libsrt is available" ${_rs_srt_default})
 
@@ -38,6 +43,7 @@ set(RESAITREA_CORE_SOURCES
   src/c_api.cpp
   src/wire.cpp
   src/queued_sink.cpp
+  src/redact.cpp
 )
 
 if(RESAITREA_ENABLE_WEBSOCKET)
@@ -46,6 +52,14 @@ if(RESAITREA_ENABLE_WEBSOCKET)
     src/transport/websocket_sink.cpp
     src/transport/websocket_source.cpp
   )
+endif()
+
+if(RESAITREA_ENABLE_RCLONE AND NOT ANDROID)
+  list(APPEND RESAITREA_CORE_SOURCES src/transport/rclone_bridge.cpp)
+  include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/JSON.cmake)
+  set(RESAITREA_RCLONE_ENABLED ON)
+else()
+  set(RESAITREA_RCLONE_ENABLED OFF)
 endif()
 
 if(RESAITREA_ENABLE_FFMPEG)
@@ -94,6 +108,15 @@ target_link_libraries(resaitrea PUBLIC Threads::Threads)
 if(RESAITREA_ENABLE_WEBSOCKET)
   target_link_libraries(resaitrea PRIVATE ixwebsocket)
   target_compile_definitions(resaitrea PUBLIC RESAITREA_HAS_WEBSOCKET=1)
+  if(RESAITREA_WEBSOCKET_TLS_ENABLED)
+    # Consumed by websocket_transport.h and by the C ABI capability query.
+    target_compile_definitions(resaitrea PUBLIC RESAITREA_HAS_WEBSOCKET_TLS=1)
+  endif()
+endif()
+
+if(RESAITREA_RCLONE_ENABLED)
+  target_link_libraries(resaitrea PRIVATE nlohmann_json::nlohmann_json)
+  target_compile_definitions(resaitrea PUBLIC RESAITREA_HAS_RCLONE=1)
 endif()
 
 if(FFMPEG_FOUND)

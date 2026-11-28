@@ -108,12 +108,18 @@ std::string to_string(JNIEnv* env, jstring value) {
 extern "C" {
 
 JNIEXPORT jstring JNICALL
-Java_dev_resaitrea_app_live_HubNative_nativeVersion(JNIEnv* env, jobject /*thiz*/) {
+Java_com_m5dev_resaitrea_live_HubNative_nativeVersion(JNIEnv* env, jobject /*thiz*/) {
   return env->NewStringUTF(rs_version());
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_m5dev_resaitrea_live_HubNative_nativeSupportsTls(JNIEnv* /*env*/,
+                                                        jobject /*thiz*/) {
+  return rs_websocket_tls_supported() != 0 ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT jlong JNICALL
-Java_dev_resaitrea_app_live_HubNative_nativeCreateHub(JNIEnv* /*env*/, jobject /*thiz*/,
+Java_com_m5dev_resaitrea_live_HubNative_nativeCreateHub(JNIEnv* /*env*/, jobject /*thiz*/,
                                                       jint highWatermark,
                                                       jint criticalWatermark,
                                                       jint lowWatermark,
@@ -137,13 +143,13 @@ Java_dev_resaitrea_app_live_HubNative_nativeCreateHub(JNIEnv* /*env*/, jobject /
 }
 
 JNIEXPORT void JNICALL
-Java_dev_resaitrea_app_live_HubNative_nativeDestroyHub(JNIEnv* /*env*/, jobject /*thiz*/,
+Java_com_m5dev_resaitrea_live_HubNative_nativeDestroyHub(JNIEnv* /*env*/, jobject /*thiz*/,
                                                        jlong handle) {
   rs_hub_destroy(reinterpret_cast<rs_hub*>(handle));
 }
 
 JNIEXPORT jint JNICALL
-Java_dev_resaitrea_app_live_HubNative_nativePublish(JNIEnv* env, jobject /*thiz*/,
+Java_com_m5dev_resaitrea_live_HubNative_nativePublish(JNIEnv* env, jobject /*thiz*/,
                                                     jlong handle, jobject buffer,
                                                     jint offset, jint size,
                                                     jint streamIndex, jlong ptsUs,
@@ -205,7 +211,7 @@ Java_dev_resaitrea_app_live_HubNative_nativePublish(JNIEnv* env, jobject /*thiz*
 }
 
 JNIEXPORT jint JNICALL
-Java_dev_resaitrea_app_live_HubNative_nativePublishCopy(
+Java_com_m5dev_resaitrea_live_HubNative_nativePublishCopy(
     JNIEnv* env, jobject /*thiz*/, jlong handle, jbyteArray payload, jint streamIndex,
     jlong ptsUs, jlong dtsUs, jint flags, jboolean video) {
   auto* hub = reinterpret_cast<rs_hub*>(handle);
@@ -232,7 +238,7 @@ Java_dev_resaitrea_app_live_HubNative_nativePublishCopy(
 }
 
 JNIEXPORT jlong JNICALL
-Java_dev_resaitrea_app_live_HubNative_nativeAttachRelay(JNIEnv* env, jobject /*thiz*/,
+Java_com_m5dev_resaitrea_live_HubNative_nativeAttachRelay(JNIEnv* env, jobject /*thiz*/,
                                                         jlong handle, jstring url,
                                                         jstring token, jint maxQueue,
                                                         jboolean primary) {
@@ -261,7 +267,7 @@ Java_dev_resaitrea_app_live_HubNative_nativeAttachRelay(JNIEnv* env, jobject /*t
 }
 
 JNIEXPORT jint JNICALL
-Java_dev_resaitrea_app_live_HubNative_nativeDetachRelay(JNIEnv* /*env*/, jobject /*thiz*/,
+Java_com_m5dev_resaitrea_live_HubNative_nativeDetachRelay(JNIEnv* /*env*/, jobject /*thiz*/,
                                                         jlong handle, jlong sink) {
   auto* hub = reinterpret_cast<rs_hub*>(handle);
   if (hub == nullptr || sink == 0) {
@@ -271,7 +277,7 @@ Java_dev_resaitrea_app_live_HubNative_nativeDetachRelay(JNIEnv* /*env*/, jobject
 }
 
 JNIEXPORT jboolean JNICALL
-Java_dev_resaitrea_app_live_HubNative_nativeRelayStats(JNIEnv* env, jobject /*thiz*/,
+Java_com_m5dev_resaitrea_live_HubNative_nativeRelayStats(JNIEnv* env, jobject /*thiz*/,
                                                        jlong handle, jlong sink,
                                                        jlongArray out) {
   auto* hub = reinterpret_cast<rs_hub*>(handle);
@@ -302,7 +308,7 @@ Java_dev_resaitrea_app_live_HubNative_nativeRelayStats(JNIEnv* env, jobject /*th
 }
 
 JNIEXPORT jstring JNICALL
-Java_dev_resaitrea_app_live_HubNative_nativeLastError(JNIEnv* env, jobject /*thiz*/,
+Java_com_m5dev_resaitrea_live_HubNative_nativeLastError(JNIEnv* env, jobject /*thiz*/,
                                                       jlong handle) {
   auto* hub = reinterpret_cast<rs_hub*>(handle);
   if (hub == nullptr) {
@@ -312,7 +318,7 @@ Java_dev_resaitrea_app_live_HubNative_nativeLastError(JNIEnv* env, jobject /*thi
 }
 
 JNIEXPORT jint JNICALL
-Java_dev_resaitrea_app_live_HubNative_nativeSinkCount(JNIEnv* /*env*/, jobject /*thiz*/,
+Java_com_m5dev_resaitrea_live_HubNative_nativeSinkCount(JNIEnv* /*env*/, jobject /*thiz*/,
                                                       jlong handle) {
   auto* hub = reinterpret_cast<rs_hub*>(handle);
   return hub == nullptr ? 0 : static_cast<jint>(rs_hub_sink_count(hub));

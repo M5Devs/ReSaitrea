@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <tiles>
-    <tile>dev.resaitrea.app.service.QuickRecordTileService</tile>
+    <tile>com.m5dev.resaitrea.service.QuickRecordTileService</tile>
 </tiles>

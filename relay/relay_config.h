@@ -30,6 +30,19 @@ struct Config {
   // Optional SRT ingest, e.g. "srt://0.0.0.0:9000?mode=listener".
   std::string srt_listen;
 
+  // Terminate TLS on the ingest port (both set = wss:// + https://health).
+  std::string ws_cert_file;
+  std::string ws_key_file;
+
+  // rclone cloud bridge: stage a remote over loopback HTTP and optionally
+  // publish the files it holds as if they were a live source.
+  std::string rclone_binary = "rclone";
+  std::string rclone_remote;  // e.g. ":local:/srv/media" or "s3:bucket/live"
+  std::string rclone_path;    // sub-path inside the remote
+  std::vector<std::string> rclone_ingest;  // remote-relative files to publish
+  bool rclone_loop = false;                // loop the ingested files forever
+  int rclone_interval_seconds = 0;         // >0 = re-publish libraries on a timer
+
   // Fan-out targets; index `primary_output` is never shed.
   std::vector<OutputConfig> outputs;
   std::size_t primary_output = 0;

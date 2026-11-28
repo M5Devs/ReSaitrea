@@ -10,6 +10,7 @@
 #include <string>
 #include <utility>
 
+#include "ixwebsocket/IXSocketTLSOptions.h"
 #include "ixwebsocket/IXWebSocket.h"
 
 namespace resaitrea {
@@ -23,7 +24,41 @@ std::string with_token(const std::string& url, const std::string& token) {
   return url + separator + "token=" + token;
 }
 
+ix::SocketTLSOptions tls_options_of(const WebSocketSinkConfig& config) {
+  ix::SocketTLSOptions options;
+#if defined(IXWEBSOCKET_USE_TLS)
+  options.tls = config.url.rfind("wss://", 0) == 0;
+  if (!config.tls_ca_file.empty()) {
+    options.caFile = config.tls_ca_file;
+  }
+  if (!config.tls_client_cert_file.empty()) {
+    options.certFile = config.tls_client_cert_file;
+  }
+  if (!config.tls_client_key_file.empty()) {
+    options.keyFile = config.tls_client_key_file;
+  }
+  if (config.tls_insecure_skip_verify) {
+    // Only reachable through an explicit opt-in; never set by the app UI.
+    // "NONE" is IXWebSocket's "do not verify the peer" CA setting; the
+    // hostname flag on its own still rejects an untrusted chain.
+    options.caFile = "NONE";
+    options.disable_hostname_validation = true;
+  }
+#else
+  (void)config;
+#endif
+  return options;
+}
+
 }  // namespace
+
+bool websocket_tls_supported() noexcept {
+#if defined(IXWEBSOCKET_USE_TLS)
+  return true;
+#else
+  return false;
+#endif
+}
 
 struct WebSocketSink::Impl {
   explicit Impl(WebSocketSinkConfig cfg) : config(std::move(cfg)) {}
@@ -65,7 +100,17 @@ bool WebSocketSink::start(std::string* error) {
   if (impl_->config.url.rfind("wss://", 0) == 0) {
     return fail(
         "wss:// requires a TLS-enabled build; this build has IXWebSocket "
-        "without OpenSSL, so use ws:// or rebuild with TLS");
+        "without a TLS backend, so use ws:// or rebuild with "
+        "-DRESAITREA_WEBSOCKET_TLS=ON");
+  }
+#else
+  if (impl_->config.url.rfind("wss://", 0) == 0) {
+    const auto options = tls_options_of(impl_->config);
+    if (!options.isValid()) {
+      return fail("invalid TLS options: check the CA/certificate paths (" +
+                  options.caFile + ")");
+    }
+    impl_->socket.setTLSOptions(options);
   }
 #endif
 
@@ -133,6 +178,11 @@ bool WebSocketSink::wait_connected(std::chrono::milliseconds timeout) {
 bool WebSocketSink::is_connected() const { return impl_->connected.load(); }
 
 const std::string& WebSocketSink::url() const { return impl_->config.url; }
+
+std::string WebSocketSink::last_error() const {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  return impl_->last_error;
+}
 
 bool WebSocketSink::send_one(const PacketPtr& packet) {
   if (!impl_->connected.load()) {

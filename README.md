@@ -4,8 +4,9 @@ Encode once, distribute smartly: a cross-platform multi-streaming and
 screen-recording ecosystem that fans one encoded stream out to many targets
 without extra CPU or upload bandwidth.
 
-Status: **Milestone 3B complete** - core library, transports, the headless relay
-daemon and the OBS Studio plugin. See [ARCHITECTURE.md](ARCHITECTURE.md) for the
+Status: **Milestone 4 complete** - core library, transports, the headless relay
+daemon, the OBS Studio plugin, `wss://` on Android, the rclone cloud bridge and
+crash reporting. See [ARCHITECTURE.md](ARCHITECTURE.md) for the
 design and the RSWire wire protocol.
 
 ## Layout
@@ -48,8 +49,22 @@ ctest --test-dir build --output-on-failure
     --out /recordings/session.ts --out-format mpegts
 ```
 
-Publishers connect to `ws://host:8080/stream?token=secret` (or `wss://` behind a
-TLS terminator) and send RSWire frames; `GET /healthz` returns live statistics.
+Relay as a TLS endpoint (`wss://` without a proxy) and as a cloud bridge that
+serves or ingests media from any rclone remote:
+
+```bash
+./build/relay/resaitrea-relay \
+    --listen-ws 0.0.0.0:8443 --token secret \
+    --ws-cert relay/certs/fullchain.pem --ws-key relay/certs/privkey.pem \
+    --rclone-remote :local:/srv/media --rclone-path live \
+    --rclone-ingest episode-01.mkv --rclone-loop
+
+curl -s localhost:8080/healthz | jq .rclone     # cloud bridge statistics
+```
+
+Publishers connect to `ws://host:8080/stream?token=secret` (or `wss://`, either
+terminated by a proxy or served directly with `--ws-cert` + `--ws-key`) and send
+RSWire frames; `GET /healthz` returns live statistics.
 Deploy on Render with `relay/render.yaml`, or anywhere Docker runs:
 
 ```bash

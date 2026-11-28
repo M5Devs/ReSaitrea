@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "ixwebsocket/IXHttpServer.h"
+#include "ixwebsocket/IXSocketTLSOptions.h"
 
 namespace resaitrea {
 namespace {
@@ -159,8 +160,42 @@ bool WebSocketSource::start(std::string* error) {
     return true;
   }
 
-  impl_->server = std::make_unique<ix::HttpServer>(impl_->config.port,
-                                                  impl_->config.host);
+  const bool wants_tls = !impl_->config.tls_cert_file.empty() &&
+                         !impl_->config.tls_key_file.empty();
+#if !defined(IXWEBSOCKET_USE_TLS)
+  if (wants_tls) {
+    if (error != nullptr) {
+      *error = "TLS listener requested but this build has no TLS backend";
+    }
+    return false;
+  }
+#else
+  if (wants_tls) {
+    ix::SocketTLSOptions tls;
+    tls.tls = true;
+    tls.certFile = impl_->config.tls_cert_file;
+    tls.keyFile = impl_->config.tls_key_file;
+    // IXWebSocket's server mode verifies client certificates by default and
+    // rejects handshakes without one ("peer did not return a certificate").
+    // A plain wss:// listener (the Render/cloud relay) has no client auth, so
+    // peer verification is switched off unless a CA is supplied for mTLS.
+    tls.caFile = impl_->config.tls_ca_file.empty() ? "NONE"
+                                                   : impl_->config.tls_ca_file;
+    if (!tls.isValid()) {
+      if (error != nullptr) {
+        *error = "invalid TLS configuration: " + tls.getErrorMsg();
+      }
+      return false;
+    }
+    impl_->server = std::make_unique<ix::HttpServer>(impl_->config.port,
+                                                    impl_->config.host);
+    impl_->server->setTLSOptions(tls);
+  }
+#endif
+  if (!impl_->server) {
+    impl_->server = std::make_unique<ix::HttpServer>(impl_->config.port,
+                                                    impl_->config.host);
+  }
   impl_->server->setMaxMessageSize(impl_->config.max_payload + wire::kHeaderSize);
 
   impl_->server->setOnConnectionCallback(

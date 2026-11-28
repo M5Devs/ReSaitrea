@@ -18,6 +18,8 @@
 #include "resaitrea/adaptive_scheduler.h"
 #include "resaitrea/ffmpeg_mux_sink.h"
 #include "resaitrea/packet_hub.h"
+#include "resaitrea/rclone_bridge.h"
+#include "resaitrea/redact.h"
 #include "resaitrea/queued_sink.h"
 #include "resaitrea/srt_transport.h"
 #include "resaitrea/websocket_transport.h"
@@ -28,6 +30,11 @@ using resaitrea::FFmpegMuxConfig;
 using resaitrea::FFmpegMuxSink;
 using resaitrea::IPacketSink;
 using resaitrea::PacketHub;
+using resaitrea::RcloneBridge;
+using resaitrea::RcloneBridgeConfig;
+using resaitrea::RcloneIngestConfig;
+using resaitrea::RcloneIngestStats;
+using resaitrea::RcloneMediaIngest;
 using resaitrea::QueuedSink;
 using resaitrea::SrtSink;
 using resaitrea::SrtSinkConfig;
@@ -127,8 +134,11 @@ nlohmann::json sink_stats_json(const Output& output) {
   return entry;
 }
 
+using RcloneIngests = std::vector<std::unique_ptr<RcloneMediaIngest>>;
+
 std::string health_json(const PacketHub& hub, const WebSocketSource& websocket,
-                        const SrtSource* srt,
+                        const SrtSource* srt, const RcloneBridge* rclone,
+                        const RcloneIngests* ingests,
                         const std::vector<Output>& outputs,
                         std::int64_t uptime_seconds) {
   const auto stats = hub.stats();
@@ -162,13 +172,38 @@ std::string health_json(const PacketHub& hub, const WebSocketSource& websocket,
     }
   }
 
+  if (rclone != nullptr) {
+    const auto bridge_stats = rclone->stats();
+    root["rclone"]["running"] = rclone->running();
+    // The staging URL is loopback-only, but never echo a token-bearing remote.
+    root["rclone"]["base_url"] = resaitrea::redact_secrets(rclone->base_url());
+    root["rclone"]["requests"] = bridge_stats.requests;
+    root["rclone"]["bytes"] = bridge_stats.bytes;
+    root["rclone"]["failures"] = bridge_stats.failures;
+    const std::string error = rclone->last_error();
+    if (!error.empty()) {
+      root["rclone"]["last_error"] = resaitrea::redact_secrets(error);
+    }
+    if (ingests != nullptr) {
+      for (const auto& ingest : *ingests) {
+        const RcloneIngestStats ingest_stats = ingest->stats();
+        root["rclone"]["ingest"].push_back({{"passes", ingest_stats.opened},
+                                            {"packets", ingest_stats.packets},
+                                            {"bytes", ingest_stats.bytes},
+                                            {"failed", ingest_stats.failed}});
+      }
+    }
+  }
+
   return root.dump();
 }
 
 void log_stats(const PacketHub& hub, const WebSocketSource& websocket,
-               const SrtSource* srt, const std::vector<Output>& outputs,
+               const SrtSource* srt, const RcloneBridge* rclone,
+               const RcloneIngests* ingests, const std::vector<Output>& outputs,
                std::int64_t uptime_seconds) {
-  log_line("stats", health_json(hub, websocket, srt, outputs, uptime_seconds));
+  log_line("stats", health_json(hub, websocket, srt, rclone, ingests, outputs,
+                                uptime_seconds));
 }
 
 }  // namespace
@@ -260,6 +295,8 @@ int main(int argc, char** argv) {
   source_config.path = config.ws_path;
   source_config.token = config.token;
   source_config.health_path = config.health_path;
+  source_config.tls_cert_file = config.ws_cert_file;
+  source_config.tls_key_file = config.ws_key_file;
 
   WebSocketSource websocket_source(source_config);
 
@@ -274,6 +311,72 @@ int main(int argc, char** argv) {
 #endif
   }
 
+  // Cloud bridge: stage the remote over loopback so its media can be published
+  // to exactly the same fan-out targets as a live device.
+  std::unique_ptr<RcloneBridge> rclone_bridge;
+  RcloneIngests rclone_ingests;
+  std::vector<std::thread> rclone_threads;
+  if (!config.rclone_remote.empty() || !config.rclone_ingest.empty()) {
+    if (config.rclone_remote.empty()) {
+      log_line("warn", "ignoring --rclone-ingest: no --rclone-remote to serve");
+    } else {
+      RcloneBridgeConfig bridge_config;
+      bridge_config.binary = config.rclone_binary;
+      bridge_config.remote = config.rclone_remote;
+      rclone_bridge = std::make_unique<RcloneBridge>(bridge_config);
+      std::string bridge_error;
+      if (!rclone_bridge->start(&bridge_error)) {
+        log_line("error", "rclone bridge unavailable: " +
+                              resaitrea::redact_secrets(bridge_error));
+        rclone_bridge.reset();
+      } else {
+        log_line("info", "rclone staging ready on " + rclone_bridge->base_url() +
+                             " (remote " +
+                             resaitrea::redact_secrets(config.rclone_remote) + ")");
+      }
+    }
+  }
+
+  if (rclone_bridge) {
+    std::vector<std::string> media = config.rclone_ingest;
+    if (media.empty() && config.rclone_interval_seconds > 0) {
+      std::vector<resaitrea::RcloneFile> files;
+      std::string list_error;
+      if (rclone_bridge->list(config.rclone_path, files, &list_error)) {
+        for (const auto& file : files) {
+          if (file.is_media) {
+            media.push_back(config.rclone_path.empty()
+                                ? file.path
+                                : config.rclone_path + "/" + file.path);
+          }
+        }
+        log_line("info", "rclone library: " + std::to_string(media.size()) +
+                             " media file(s) found");
+      } else {
+        log_line("warn", "cannot list the rclone remote: " +
+                             resaitrea::redact_secrets(list_error));
+      }
+    }
+    for (const auto& file : media) {
+      RcloneIngestConfig ingest_config;
+      ingest_config.path = config.rclone_path.empty()
+                               ? file
+                               : config.rclone_path + "/" + file;
+      ingest_config.loop = config.rclone_loop;
+      ingest_config.iterations = config.rclone_loop ? 0 : 1;
+      auto ingest =
+          std::make_unique<RcloneMediaIngest>(*rclone_bridge, ingest_config);
+      auto* ingest_ptr = ingest.get();
+      rclone_ingests.push_back(std::move(ingest));
+      rclone_threads.emplace_back([&hub, ingest_ptr, file] {
+        const bool ok = ingest_ptr->pump(hub, [] { return g_stop.load(); });
+        log_line(ok ? "info" : "warn",
+                 "rclone ingest " + file + (ok ? " finished" : " could not open"));
+      });
+      log_line("info", "publishing " + file + " from the rclone staging area");
+    }
+  }
+
   const auto started_at = std::chrono::steady_clock::now();
   const auto uptime = [&started_at] {
     return static_cast<std::int64_t>(
@@ -285,7 +388,8 @@ int main(int argc, char** argv) {
   websocket_source.set_packet_handler(
       [&hub](const resaitrea::PacketPtr& packet) { hub.publish(packet); });
   websocket_source.set_health_provider([&] {
-    return health_json(hub, websocket_source, srt_source.get(), outputs, uptime());
+    return health_json(hub, websocket_source, srt_source.get(),
+                       rclone_bridge.get(), &rclone_ingests, outputs, uptime());
   });
 
   std::string error;
@@ -293,7 +397,13 @@ int main(int argc, char** argv) {
     log_line("error", "websocket ingest failed: " + error);
     return 1;
   }
-  log_line("info", "listening on ws://" + config.ws_host + ":" +
+  const bool tls = !config.ws_cert_file.empty() && !config.ws_key_file.empty();
+  if (tls && !resaitrea::websocket_tls_supported()) {
+    log_line("error", "TLS listener configured but this build has no TLS backend");
+    return 1;
+  }
+  log_line("info", std::string("listening on ") + (tls ? "wss://" : "ws://") +
+                       config.ws_host + ":" +
                        std::to_string(websocket_source.port()) + config.ws_path +
                        " (health " + config.health_path + ")");
 
@@ -321,12 +431,32 @@ int main(int argc, char** argv) {
   while (!g_stop.load()) {
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     if (interval.count() > 0 && std::chrono::steady_clock::now() >= next_stats) {
-      log_stats(hub, websocket_source, srt_source.get(), outputs, uptime());
+      log_stats(hub, websocket_source, srt_source.get(), rclone_bridge.get(),
+                &rclone_ingests, outputs, uptime());
       next_stats = std::chrono::steady_clock::now() + interval;
     }
   }
 
   log_line("info", "shutting down");
+  for (auto& ingest : rclone_ingests) {
+    ingest->quit();
+  }
+  for (auto& thread : rclone_threads) {
+    if (thread.joinable()) {
+      thread.join();
+    }
+  }
+  for (const auto& ingest : rclone_ingests) {
+    const auto ingest_stats = ingest->stats();
+    if (ingest_stats.packets > 0) {
+      log_line("info", "rclone ingest published " +
+                           std::to_string(ingest_stats.packets) + " packets");
+    }
+  }
+  rclone_ingests.clear();
+  if (rclone_bridge) {
+    rclone_bridge->stop();
+  }
   websocket_source.stop();
   if (srt_source) {
     srt_source->stop();
@@ -347,7 +477,8 @@ int main(int argc, char** argv) {
     }
   }
 
-  log_stats(hub, websocket_source, nullptr, outputs, uptime());
+  log_stats(hub, websocket_source, nullptr, rclone_bridge.get(), &rclone_ingests,
+            outputs, uptime());
   log_line("info", "relay stopped");
   return 0;
 }

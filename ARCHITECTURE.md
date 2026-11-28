@@ -5,7 +5,7 @@ ReSaitrea is an open-source, cross-platform multi-streaming & screen-recording e
 Core philosophy: **Encode Once, Distribute Smartly** without killing user bandwidth.
 
 ## Tech Stack
-- **Core (`core/`)**: C++20, CMake, FFmpeg (`libavformat`, `libavcodec`, `libavutil`), `libsrt`, IXWebSocket (pinned `v13.0.0` via FetchContent, TLS + zlib on). Exposed via clean C-ABI headers for JNI & plugins.
+- **Core (`core/`)**: C++20, CMake, FFmpeg (`libavformat`, `libavcodec`, `libavutil`), `libsrt`, IXWebSocket (pinned `v13.0.0` via FetchContent, TLS + zlib on; system OpenSSL on desktop, mbedTLS `v3.6.2` via FetchContent for the Android NDK). Exposed via clean C-ABI headers for JNI & plugins.
 - **Relay (`relay/`)**: Headless C++20 daemon + `Dockerfile` (deployable on Render Free Tier via WSS, Oracle Free Tier via SRT, or Google Colab/Cloud via `rclone`).
 - **Desktop (`obs-plugin/`)**: OBS Studio Output Plugin (C++20 / Qt).
 - **Mobile (`android/`)**: Kotlin, Jetpack Compose, Foreground Service (`MediaProjection` + `MediaCodec`), OpenGL ES overlays, connected to `core/` via JNI.
@@ -88,11 +88,17 @@ resaitrea-relay --listen-ws 0.0.0.0:8080 --token <secret> \
   `--critical-watermark`.
 * Configuration precedence: defaults < `--config file.json` < environment < flags.
   Environment: `PORT`, `RELAY_TOKEN`, `RELAY_WS_PATH`, `RELAY_SRT_LISTEN`,
-  `RELAY_OUTPUTS`, `RELAY_PRIMARY`, `RELAY_HIGH_WATERMARK`,
-  `RELAY_CRITICAL_WATERMARK`, `RELAY_LOW_WATERMARK`, `RELAY_STATS_INTERVAL`.
+  `RELAY_WS_CERT`, `RELAY_WS_KEY`, `RELAY_OUTPUTS`, `RELAY_PRIMARY`,
+  `RELAY_HIGH_WATERMARK`, `RELAY_CRITICAL_WATERMARK`, `RELAY_LOW_WATERMARK`,
+  `RELAY_STATS_INTERVAL`, `RELAY_RCLONE_BINARY`, `RELAY_RCLONE_REMOTE`,
+  `RELAY_RCLONE_PATH`, `RELAY_RCLONE_INGEST`, `RELAY_RCLONE_LOOP`,
+  `RELAY_RCLONE_INTERVAL`.
 * `GET /healthz` on the ingest port returns JSON (uptime, published/forwarded/
   dropped counts, per-output queue depth) so PaaS health checks and dashboards
   work without a second port.
+* TLS: `--ws-cert`/`--ws-key` (or `RELAY_WS_CERT`/`RELAY_WS_KEY`) serve the
+  tunnel directly over `wss://`; without them a TLS terminator (Render, nginx)
+  is expected in front.
 * Deployment: `relay/Dockerfile` (multi-stage, non-root) and `relay/render.yaml`
   (Render free tier, `healthCheckPath: /healthz`). Render terminates TLS, so
   publishers connect to `wss://<service>.onrender.com/stream?token=...`.
@@ -108,14 +114,16 @@ ctest --test-dir build --output-on-failure
 Options: `RESAITREA_WITH_WEBSOCKET`, `RESAITREA_WITH_FFMPEG`, `RESAITREA_WITH_SRT`
 (auto-detected via pkg-config, each degrades to a warning), `RESAITREA_BUILD_RELAY`.
 Tests cover RSWire chunking/corruption, the WebSocket loopback (sink → hub →
-source → hub → sink), the health endpoint, token rejection, malformed-frame
-handling, FFmpeg record/read-back, SRT loopback and relay config precedence.
+source → hub → sink), `wss://` with the self-signed fixture pair in
+`core/tests/data/tls`, the health endpoint, token rejection, malformed-frame
+handling, FFmpeg record/read-back, SRT loopback, the rclone bridge, redaction
+and relay config precedence (109 cases).
 
 > **Debian/Ubuntu note:** FFmpeg links `libsrt-gnutls`, so the project must use
 > `libsrt-gnutls-dev` too. Mixing the OpenSSL and GnuTLS SRT flavours loads two
 > copies of libsrt and crashes in its static destructors at exit.
 
-### Milestone 3: Desktop & Mobile (IN PROGRESS)
+### Milestone 3: Desktop & Mobile - DONE
 
 #### Milestone 3B: OBS plugin (`obs-plugin/`) - DONE
 
@@ -141,7 +149,7 @@ handling, FFmpeg record/read-back, SRT loopback and relay config precedence.
 #### Milestone 3A: Android app (`android/`) - DONE
 
 - Kotlin + Jetpack Compose (`Material 3`) foreground service Android app,
-  namespace `dev.resaitrea.app`, minSdk 26 / targetSdk 34.
+  namespace `com.m5dev.resaitrea`, minSdk 26 / targetSdk 34.
 - Capture: `MediaProjection` → `VirtualDisplay` → H.264 surface encoder
   (`MediaCodec`), `MediaMuxer` into `DCIM/ReSaitrea` via `MediaStore`. Audio is
   mic + `AudioPlaybackCapture` (API 29+), mixed as PCM and encoded once to
@@ -157,7 +165,7 @@ handling, FFmpeg record/read-back, SRT loopback and relay config precedence.
   buffer, and releases the buffer from `rs_payload_release_fn` when the last
   sink is done. One `WebSocketSink` (primary) tunnels to the relay; audio
   frames are copied because the codec recycles them immediately.
-- JNI surface is ten `Java_dev_resaitrea_app_live_HubNative_*` functions over
+- JNI surface is ten `Java_com_m5dev_resaitrea_live_HubNative_*` functions over
   `core/include/resaitrea/c_api.h` (`rs_hub_add_websocket_sink`,
   `rs_hub_get_ws_stats`, `rs_packet_create_borrowed`, ...). No core header is
   exposed to Kotlin.
@@ -169,7 +177,7 @@ handling, FFmpeg record/read-back, SRT loopback and relay config precedence.
 - Build: `android/CMakeLists.txt` adds the repository root as a subdirectory
   with `RESAITREA_ENABLE_FFMPEG=OFF` / `RESAITREA_ENABLE_SRT=OFF`; the core
   cross-compiles for `arm64-v8a` and `x86_64`. `assembleDebug`,
-  `assembleRelease` (R8) and `lintDebug` are clean, and 75 JVM unit tests cover
+  `assembleRelease` (R8) and `lintDebug` are clean, and 88 JVM unit tests cover
   the pure-Kotlin layer.
 
 #### Remaining
@@ -177,4 +185,64 @@ handling, FFmpeg record/read-back, SRT loopback and relay config precedence.
 - Optional effects baked into the encoded stream (EGL compositor for blur /
   watermark) and a software-encoder fallback for devices without a hardware
   H.264 encoder.
-- `wss://` needs a TLS-enabled IXWebSocket build; the app build is `ws://`.
+
+### Milestone 4: Cloud Bridge, TLS & Crash Reporting - DONE
+
+#### Package identity
+
+- Namespace, `applicationId`, Kotlin source trees, proguard rules, the Quick
+  Settings tile component and every JNI symbol use `com.m5dev.resaitrea`
+  (`Java_com_m5dev_resaitrea_live_HubNative_*`). Nothing may reintroduce
+  `dev.resaitrea.app`: the JNI lookup is by exact symbol name, so a stale
+  package would break live streaming silently.
+
+#### `wss://` on Android (`core/cmake/MbedTLS.cmake`)
+
+- IXWebSocket needs a TLS backend, and the NDK ships neither OpenSSL nor a
+  package-config file for it. mbedTLS v3.6.2 is fetched with `FetchContent`
+  (static, `ENABLE_TESTING`/`ENABLE_PROGRAMS` off, `framework` submodule only)
+  so it cross-compiles for every ABI with no prebuilt tree.
+- `MbedTLS.cmake` must run **before** `IXWebSocket.cmake`: IXWebSocket reads
+  `USE_MBED_TLS`, `MBEDTLS_FOUND`, `MBEDTLS_INCLUDE_DIRS` and
+  `MBEDTLS_LIBRARIES` from the cache instead of calling `find_package`.
+- Desktop builds keep using the system OpenSSL (faster, distro-maintained);
+  `websocket_tls_supported()` reports which backend was compiled in, and a
+  non-TLS build rejects `wss://` at attach time with an actionable error.
+- `WebSocketSink`/`WebSocketSource` accept `tls_ca_file`,
+  `tls_client_cert_file`, `tls_client_key_file` and an explicit
+  `tls_insecure_skip_verify` opt-in; the same knobs are in
+  `rs_ws_sink_config` for Kotlin and the relay (`--ws-cert` / `--ws-key`).
+
+#### rclone cloud bridge (`core/include/resaitrea/rclone_bridge.h`)
+
+- `RcloneBridge` starts `rclone serve http <remote>[:path]` on an ephemeral
+  loopback port with `--rc`/`--rc-no-auth`, waits for `/rc/noop`, and exposes
+  `base_url()`, `stats()` and `last_error()`. `stop()` terminates the child and
+  reaps it, so the relay leaves no orphan.
+- `RcloneMediaIngest` drives the demuxer: it lists the remote over the rclone
+  HTTP endpoint (`lsjson`), opens a media file through `avformat`'s `http`
+  protocol, and publishes its packets into the same `PacketHub` as the live
+  tunnel - i.e. pre-recorded cloud media is fanned out exactly like a live
+  stream (`--rclone-ingest`, `--rclone-loop`, `--rclone-interval`).
+- Enabled by `RESAITREA_ENABLE_RCLONE` (default ON on desktop, OFF for
+  Android/Kotlin, which cannot fork). The relay hard-fails at configure time
+  when the bridge is off, because its flags and `/healthz` block are part of
+  the daemon.
+- `GET /healthz` gains a `rclone` block: `running`, `base_url`, request/byte/
+  failure counters, redacted `last_error` and per-file ingest passes.
+
+#### Crash reporting and redaction
+
+- `core/src/redact.cpp` (`redact_secrets`, `redact_file`, `Redactor` on the
+  JVM side) removes `?token=`, `Authorization:` headers, RTMP/SRT URLs with
+  embedded credentials and `rclone` `--rc-*`/pass values from any text.
+- Core paths redact at the source: `rs_pipeline.cpp` stores a redacted
+  `last_error`, the relay redacts `last_error`/`base_url` in `/healthz`, so a
+  crash dump or a dashboard never carries a stream key.
+- Android: `crash/CrashHandler.kt` installs an `UncaughtExceptionHandler` from
+  `ReSaitreaApp.onCreate()`, writes a redacted report (version, build type,
+  device, thread, top/bottom stack frames) through `core/CrashReport.kt` and
+  `CrashReportStore`, and offers "Copy report" in `ui/CrashReportSheet.kt` on
+  the next launch. Nothing is uploaded automatically.
+- Tests: `test_redact.cpp` (core), `RedactorTest.kt` + `CrashReportStoreTest.kt`
+  (JVM, 13 cases).

@@ -37,9 +37,20 @@ themselves and in the source trees FetchContent checks out under
   Copyright the FFmpeg developers
 - SRT (optional desktop transport, `RESAITREA_ENABLE_SRT`)
   MPL-2.0 - Copyright SRT Alliance / Haivision
+- mbedTLS v3.6.2 (TLS backend for the Android NDK build of IXWebSocket, fetched
+  by `core/cmake/MbedTLS.cmake`)
+  Apache License 2.0 - Copyright ARM Limited / Trusted Firmware contributors
+- OpenSSL (TLS backend for desktop builds, via IXWebSocket)
+  Apache License 2.0 - Copyright the OpenSSL project authors
 
-The Android build compiles the core with `RESAITREA_ENABLE_FFMPEG=OFF` and
-`RESAITREA_ENABLE_SRT=OFF`, so neither library ships in the APK.
+The Android build compiles the core with `RESAITREA_ENABLE_FFMPEG=OFF`,
+`RESAITREA_ENABLE_SRT=OFF` and `RESAITREA_ENABLE_RCLONE=OFF`, so none of those
+libraries ships in the APK; the APK does bundle the static mbedTLS build.
+
+## Relay (`relay/`)
+
+- rclone (cloud bridge: spawned as a child process at runtime, not linked)
+  MIT License - Copyright Nick Craig-Wood and rclone contributors
 
 ## OBS plugin (`obs-plugin/`)
 

@@ -482,6 +482,14 @@ const char* rs_hub_last_error(const rs_hub* hub) {
 
 /* --------------------------- websocket sink ------------------------- */
 
+int rs_websocket_tls_supported(void) {
+#if RS_HAS_WS && defined(IXWEBSOCKET_USE_TLS)
+  return 1;
+#else
+  return 0;
+#endif
+}
+
 rs_status rs_hub_add_websocket_sink(rs_hub* hub, const rs_ws_sink_config* config,
                                     rs_sink_role role, rs_sink** out_sink) {
   if (hub == nullptr || config == nullptr ||
@@ -501,6 +509,16 @@ rs_status rs_hub_add_websocket_sink(rs_hub* hub, const rs_ws_sink_config* config
   if (config->max_queue > 0) {
     sink_config.max_queue = config->max_queue;
   }
+  if (config->tls_ca_file != nullptr) {
+    sink_config.tls_ca_file = config->tls_ca_file;
+  }
+  if (config->tls_client_cert_file != nullptr) {
+    sink_config.tls_client_cert_file = config->tls_client_cert_file;
+  }
+  if (config->tls_client_key_file != nullptr) {
+    sink_config.tls_client_key_file = config->tls_client_key_file;
+  }
+  sink_config.tls_insecure_skip_verify = config->tls_insecure_skip_verify != 0;
 
   auto websocket = std::make_shared<resaitrea::WebSocketSink>(sink_config);
   std::string error;

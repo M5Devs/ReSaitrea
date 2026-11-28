@@ -1,5 +1,5 @@
 # JNI entry points are looked up by name from C++.
--keepclasseswithmembernames class dev.resaitrea.app.live.HubNative { native <methods>; }
--keep class dev.resaitrea.app.live.HubNative { *; }
+-keepclasseswithmembernames class com.m5dev.resaitrea.live.HubNative { native <methods>; }
+-keep class com.m5dev.resaitrea.live.HubNative { *; }
 # Native code calls back into these.
--keep class dev.resaitrea.app.capture.CodecBufferReleaser { *; }
+-keep class com.m5dev.resaitrea.capture.CodecBufferReleaser { *; }

@@ -123,6 +123,31 @@ void apply_env(Config& config) {
       interval != nullptr) {
     config.stats_interval_seconds = std::atoi(interval);
   }
+  if (const char* cert = std::getenv("RELAY_WS_CERT"); cert != nullptr) {
+    config.ws_cert_file = cert;
+  }
+  if (const char* key = std::getenv("RELAY_WS_KEY"); key != nullptr) {
+    config.ws_key_file = key;
+  }
+  if (const char* binary = std::getenv("RELAY_RCLONE_BINARY"); binary != nullptr) {
+    config.rclone_binary = binary;
+  }
+  if (const char* remote = std::getenv("RELAY_RCLONE_REMOTE"); remote != nullptr) {
+    config.rclone_remote = remote;
+  }
+  if (const char* path = std::getenv("RELAY_RCLONE_PATH"); path != nullptr) {
+    config.rclone_path = path;
+  }
+  if (const char* ingest = std::getenv("RELAY_RCLONE_INGEST"); ingest != nullptr) {
+    config.rclone_ingest = split(ingest, ',');
+  }
+  if (const char* loop = std::getenv("RELAY_RCLONE_LOOP"); loop != nullptr) {
+    config.rclone_loop = std::string(loop) == "1" || std::string(loop) == "true";
+  }
+  if (const char* seconds = std::getenv("RELAY_RCLONE_INTERVAL");
+      seconds != nullptr) {
+    config.rclone_interval_seconds = std::atoi(seconds);
+  }
 }
 
 }  // namespace
@@ -137,6 +162,16 @@ Ingest (the WebSocket tunnel is always enabled):
   --ws-path <path>            WebSocket path (default /stream)
   --token <token>             Shared secret required from publishers (?token=...)
   --listen-srt <url>          Also accept RSWire over SRT, e.g. srt://0.0.0.0:9000?mode=listener
+  --ws-cert <pem>             Serve the tunnel over wss:// (with --ws-key)
+  --ws-key <pem>              Private key matching --ws-cert
+
+Cloud bridge (needs the rclone binary next to the relay):
+  --rclone-remote <remote>    Remote rclone serves, e.g. :local:/srv/media or s3:bucket/live
+  --rclone-binary <path>      rclone executable (default "rclone" from PATH)
+  --rclone-path <path>        Sub-directory inside the remote to publish
+  --rclone-ingest <file>      Remote-relative media file to publish (repeatable)
+  --rclone-loop               Restart the ingested files when they end
+  --rclone-interval <s>       Re-scan the remote every <s> seconds (0 = never)
 
 Fan-out (repeat --out for every target):
   --out <url>                 rtmp://, rtmps://, srt://host:port or a file path (.mkv/.ts/.mp4)
@@ -154,7 +189,9 @@ Runtime:
 
 Environment: PORT, RELAY_TOKEN, RELAY_WS_PATH, RELAY_SRT_LISTEN, RELAY_OUTPUTS
 (comma separated), RELAY_PRIMARY, RELAY_HIGH_WATERMARK, RELAY_CRITICAL_WATERMARK,
-RELAY_LOW_WATERMARK, RELAY_STATS_INTERVAL.
+RELAY_LOW_WATERMARK, RELAY_STATS_INTERVAL, RELAY_WS_CERT, RELAY_WS_KEY,
+RELAY_RCLONE_BINARY, RELAY_RCLONE_REMOTE, RELAY_RCLONE_PATH, RELAY_RCLONE_INGEST
+(comma separated), RELAY_RCLONE_LOOP, RELAY_RCLONE_INTERVAL.
 )";
 }
 
@@ -199,6 +236,12 @@ bool load_config_file(Config& config, const std::string& path,
       if (listen.contains("srt")) {
         config.srt_listen = listen["srt"].get<std::string>();
       }
+      if (listen.contains("tls_cert")) {
+        config.ws_cert_file = listen["tls_cert"].get<std::string>();
+      }
+      if (listen.contains("tls_key")) {
+        config.ws_key_file = listen["tls_key"].get<std::string>();
+      }
     }
 
     if (root.contains("scheduler")) {
@@ -209,6 +252,28 @@ bool load_config_file(Config& config, const std::string& path,
     }
     if (root.contains("stats_interval_seconds")) {
       config.stats_interval_seconds = root["stats_interval_seconds"].get<int>();
+    }
+
+    if (root.contains("rclone") && root["rclone"].is_object()) {
+      const auto& rclone = root["rclone"];
+      if (rclone.contains("binary")) {
+        config.rclone_binary = rclone["binary"].get<std::string>();
+      }
+      if (rclone.contains("remote")) {
+        config.rclone_remote = rclone["remote"].get<std::string>();
+      }
+      if (rclone.contains("path")) {
+        config.rclone_path = rclone["path"].get<std::string>();
+      }
+      if (rclone.contains("ingest")) {
+        config.rclone_ingest = rclone["ingest"].get<std::vector<std::string>>();
+      }
+      if (rclone.contains("loop")) {
+        config.rclone_loop = rclone["loop"].get<bool>();
+      }
+      if (rclone.contains("interval_seconds")) {
+        config.rclone_interval_seconds = rclone["interval_seconds"].get<int>();
+      }
     }
 
     if (root.contains("outputs")) {
@@ -324,6 +389,71 @@ CliResult parse_command_line(Config& config, int argc, char** argv) {
         result.message = "--listen-srt requires a url";
         return result;
       }
+      continue;
+    }
+    if (arg == "--ws-cert") {
+      if (!value(config.ws_cert_file)) {
+        result.action = CliAction::Error;
+        result.message = "--ws-cert requires a path";
+        return result;
+      }
+      continue;
+    }
+    if (arg == "--ws-key") {
+      if (!value(config.ws_key_file)) {
+        result.action = CliAction::Error;
+        result.message = "--ws-key requires a path";
+        return result;
+      }
+      continue;
+    }
+    if (arg == "--rclone-binary") {
+      if (!value(config.rclone_binary)) {
+        result.action = CliAction::Error;
+        result.message = "--rclone-binary requires a path";
+        return result;
+      }
+      continue;
+    }
+    if (arg == "--rclone-remote") {
+      if (!value(config.rclone_remote)) {
+        result.action = CliAction::Error;
+        result.message = "--rclone-remote requires a remote";
+        return result;
+      }
+      continue;
+    }
+    if (arg == "--rclone-path") {
+      if (!value(config.rclone_path)) {
+        result.action = CliAction::Error;
+        result.message = "--rclone-path requires a path";
+        return result;
+      }
+      continue;
+    }
+    if (arg == "--rclone-ingest") {
+      std::string file;
+      if (!value(file)) {
+        result.action = CliAction::Error;
+        result.message = "--rclone-ingest requires a file";
+        return result;
+      }
+      config.rclone_ingest.push_back(file);
+      continue;
+    }
+    if (arg == "--rclone-loop") {
+      config.rclone_loop = true;
+      continue;
+    }
+    if (arg == "--rclone-interval") {
+      std::string text;
+      std::size_t seconds = 0;
+      if (!value(text) || !parse_size(text, seconds)) {
+        result.action = CliAction::Error;
+        result.message = "--rclone-interval expects a number";
+        return result;
+      }
+      config.rclone_interval_seconds = static_cast<int>(seconds);
       continue;
     }
     if (arg == "--out") {

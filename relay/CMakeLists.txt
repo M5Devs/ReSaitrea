@@ -1,5 +1,12 @@
 include(${CMAKE_CURRENT_SOURCE_DIR}/../core/cmake/JSON.cmake)
 
+# The cloud bridge is part of the relay (flags, ingest thread, /healthz block),
+# so a core built without it would fail to link with confusing symbol errors.
+if(NOT RESAITREA_ENABLE_RCLONE)
+  message(FATAL_ERROR
+    "The relay needs the rclone cloud bridge: build with -DRESAITREA_ENABLE_RCLONE=ON")
+endif()
+
 add_executable(resaitrea-relay
   main.cpp
   relay_config.cpp
