@@ -55,6 +55,13 @@ bool QueuedSink::flush(std::chrono::milliseconds timeout) {
                            [this] { return queue_.empty() || !running_; });
 }
 
+bool QueuedSink::start(std::string* /*error*/) {
+  start_worker();
+  return true;
+}
+
+void QueuedSink::stop() { stop_worker(); }
+
 void QueuedSink::start_worker() {
   std::lock_guard<std::mutex> lock(mutex_);
   if (running_) {

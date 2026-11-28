@@ -115,6 +115,30 @@ handling, FFmpeg record/read-back, SRT loopback and relay config precedence.
 > `libsrt-gnutls-dev` too. Mixing the OpenSSL and GnuTLS SRT flavours loads two
 > copies of libsrt and crashes in its static destructors at exit.
 
-### Milestone 3: Desktop & Mobile (NEXT)
-- OBS output plugin over the C ABI; Android `MediaCodec` → JNI → `PacketHub`;
-  QR-code pairing of the device with a relay.
+### Milestone 3: Desktop & Mobile (IN PROGRESS)
+
+#### Milestone 3B: OBS plugin (`obs-plugin/`) - DONE
+
+- `obs_output_info` module `resaitrea_fanout` (flags `AV | ENCODED`) + a Qt6
+  Dock. Two modes over the same pipeline: **stream once** through
+  `WebSocketSink` to the relay (primary, never sheds), or **direct fan-out** to
+  several `FFmpegMuxSink` / `SrtSink` destinations (secondaries).
+- `rs_output.cpp` maps `encoder_packet` → `EncodedPacket` (timebase 1/1000,
+  `pts < dts` → B-frame, track → stream index), inherits the encoder's codec
+  name and extradata, and pushes into `rs::Pipeline` (PacketHub +
+  AdaptiveScheduler). The dock edits a JSON preset that the output falls back to
+  when its own settings are empty.
+- Layering: `rs_config` / `rs_packet_map` / `rs_pipeline` / `rs_registry` include
+  neither OBS nor Qt, so 38 unit tests run headless; `rs_output` is the only
+  libobs glue and is exercised by 7 live tests against real `obs_startup`,
+  real `obs_data` and a real FFmpeg muxer, plus a `dlopen` of the built module.
+- The dock is created in `obs_module_post_load` and only when the frontend's
+  main window exists, so the plugin still loads under `--headless`/CI.
+- Build: `RESAITREA_BUILD_OBS_PLUGIN` (auto-skips without libobs or Qt6).
+  Tests: `resaitrea_obs_tests`, `resaitrea_obs_live`, `resaitrea_obs_module_load`
+  (the live ones run under `xvfb-run` and skip without a display).
+
+#### Remaining
+
+- Android `MediaCodec` → JNI → `PacketHub`; QR-code pairing of the device with a
+  relay.

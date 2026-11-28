@@ -44,10 +44,10 @@ class FFmpegMuxSink final : public QueuedSink {
 
   // Opens the output and writes the container header. On failure `error`
   // receives a human readable message and the sink stays closed.
-  bool start(std::string* error = nullptr);
+  bool start(std::string* error = nullptr) override;
 
   // Drains the queue, writes the trailer and closes the output.
-  void stop();
+  void stop() override;
 
   [[nodiscard]] bool is_open() const;
   [[nodiscard]] std::string last_error() const;
